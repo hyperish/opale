@@ -212,9 +212,24 @@ fn baseline(offered: &wgpu::Limits) -> wgpu::Limits {
     }
 }
 
+/// The instance flags the engine asks for: what `wgpu` chooses for the build,
+/// without `DEBUG`.
+///
+/// `wgpu` sets `DEBUG` in unoptimized builds. On Vulkan it writes debug
+/// information into the SPIR-V, with WGSL as the source language, and the
+/// Android emulator's renderer ended when it met that. The same flag asks
+/// for `VK_EXT_debug_utils`, so without it object names do not reach
+/// debugging tools and validation layer messages do not reach `wgpu`'s log.
+/// On Direct3D 12 it compiles shaders unoptimized and with debug
+/// information. Metal does not read it. (`wgpu` 30.0.2.)
+fn instance_flags() -> wgpu::InstanceFlags {
+    wgpu::InstanceFlags::default().difference(wgpu::InstanceFlags::DEBUG)
+}
+
 async fn open(adapter: Adapter) -> Result<Inner, String> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = adapter.backends();
+    descriptor.flags = instance_flags();
     let instance = wgpu::Instance::new(descriptor);
     let found = pick(&instance, adapter).await?;
     let info = found.get_info();
@@ -381,6 +396,18 @@ mod tests {
     fn the_engine_can_be_shared_between_threads() {
         fn shared<T: Send + Sync>() {}
         shared::<super::Engine>();
+    }
+
+    #[test]
+    fn no_build_asks_for_debug_information_in_shaders() {
+        let flags = super::instance_flags();
+        assert!(!flags.contains(wgpu::InstanceFlags::DEBUG));
+        // Everything else stays as `wgpu` chooses it for the build.
+        let chosen = wgpu::InstanceFlags::default();
+        assert_eq!(
+            flags | wgpu::InstanceFlags::DEBUG,
+            chosen | wgpu::InstanceFlags::DEBUG
+        );
     }
 
     #[test]
