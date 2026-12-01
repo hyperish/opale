@@ -97,10 +97,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install the wasm-bindgen test runner
         run: cargo install wasm-bindgen-cli --version ${{ env.WASM_BINDGEN_VERSION }} --locked
-      # The runner image ships Chrome with a matching chromedriver.
+      # The runner image ships Chrome with a matching chromedriver. The script
+      # runs the browser tests, takes the images the page posts, and compares
+      # them with the reference images natively.
       - name: Run the tests on WebGPU
-        env:
-          WASM_BINDGEN_TEST_WEBDRIVER_JSON: ${{ github.workspace }}/crates/opale/tests/browser/webdriver-swiftshader.json
         run: |
           export CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"
-          cargo test --target wasm32-unknown-unknown -p opale --test web --locked -- --nocapture
+          python3 crates/opale/tests/browser/run.py
