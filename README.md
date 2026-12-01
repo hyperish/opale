@@ -2,14 +2,15 @@
 
 하이퍼리쉬(Hyperish) 프레임워크 패밀리의 **GPU 연산 기반 렌더링 엔진** 레포입니다. C4D급 렌더링과 실시간 동시성을 함께 챙기는 라이브러리를 목표로 하며, 어댑터는 Vulkan, D3D, Metal, WebGPU 네 가지를 지원 목표로 합니다.
 
-아직 렌더러는 없습니다. 현재 크레이트는 스캐폴드의 설정 타입만 제공하며, 이 타입들은 [사용 API](docs/01-dx-and-dsl.md)의 엔진 API로 교체됩니다.
+아직 렌더러는 없습니다. 현재 크레이트는 네 어댑터 중 하나를 WebGPU 기본 한도로 열고, 경로 추적 커널과 같은 종류의 연산 커널이 그 어댑터에서 맞게 도는지 확인합니다.
 
 ```rust
-use opale::prelude::*;
+let engine = opale::Engine::new(opale::AdapterRequest::default()).await?;
+println!("{} on {}", engine.adapter().adapter, engine.adapter().name);
 
-let viewport = ViewportDesc::new(1920, 1080)
-    .with_backend(GraphicsBackend::Metal)
-    .with_clear_color(Color::rgba(0.05, 0.06, 0.08, 1.0));
+// 트리 순회, 저장 버퍼, atomic 큐를 쓰는 커널을 돌려 CPU 결과와 비교합니다.
+let probe = engine.probe(1 << 16).await?;
+println!("{} node visits in {} ms", probe.visits, probe.run_ms);
 ```
 
 상위 범용 명세와 문서 상태 규칙(`확정` / `제안` / `미정`)은 [`hyperish/docs`](https://github.com/hyperish/docs)를 따릅니다.
