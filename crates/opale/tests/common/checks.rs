@@ -386,10 +386,11 @@ pub async fn the_three_sampling_modes_agree(engine: &Engine) {
             sampling,
             ..exact()
         };
-        // Nine cells of 256 pixels: measured on Metal, one run is within about
-        // 1% of the mean of many, so 5% is well outside the noise.
+        // Nine cells of 256 pixels at 512 samples. Measured on Metal over
+        // eight seeds, the standard deviation of a cell is at most 0.8% and
+        // two modes differ by at most 2%, so 5% is well outside the noise.
         images.push(grid_means(
-            &render(engine, &version, view, 48, 256, settings).await,
+            &render(engine, &version, view, 48, 512, settings).await,
             3,
         ));
     }
