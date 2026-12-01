@@ -81,6 +81,7 @@ jobs:
         env:
           OPALE_YARDSTICK_REFERENCE: "0"
           OPALE_YARDSTICK_SAMPLES: "4"
+          OPALE_YARDSTICK_REPEATS: "3"
         run: cargo test -p opale --locked --test yardstick -- --ignored --nocapture
 
   d3d12:
@@ -109,6 +110,7 @@ jobs:
         env:
           OPALE_YARDSTICK_REFERENCE: "0"
           OPALE_YARDSTICK_SAMPLES: "4"
+          OPALE_YARDSTICK_REPEATS: "3"
         run: cargo test -p opale --locked --test yardstick -- --ignored --nocapture
 
   metal:
@@ -129,6 +131,7 @@ jobs:
         env:
           OPALE_YARDSTICK_REFERENCE: "0"
           OPALE_YARDSTICK_SAMPLES: "4"
+          OPALE_YARDSTICK_REPEATS: "3"
         run: cargo test -p opale --locked --test yardstick -- --ignored --nocapture
 
   # The mobile systems run the same test programs directly, not inside an
