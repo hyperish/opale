@@ -48,7 +48,9 @@ jobs:
   # backend and fail when it is missing; they never skip. The timeouts stop a
   # job that waits on a device that will never answer.
   #
-  # Each desktop job also draws the largest scene one storage binding holds.
+  # Each desktop job also draws the largest scene one storage binding holds
+  # and prints what a sample costs at the size of a view. On these software
+  # implementations that cost is the floor of a machine without a GPU.
   vulkan:
     name: Vulkan adapter (Linux${{ matrix.label }}, Mesa lavapipe)
     strategy:
@@ -75,6 +77,12 @@ jobs:
         run: cargo test --workspace --locked -- --nocapture --test-threads=1
       - name: Draw the largest scene on Vulkan
         run: cargo test -p opale --locked --test render -- --ignored --nocapture the_largest_scene_fits_one_binding
+      - name: Measure what a sample costs at the size of a view
+        env:
+          OPALE_YARDSTICK_REFERENCE: "0"
+          OPALE_YARDSTICK_SAMPLES: "4"
+          OPALE_YARDSTICK_REPEATS: "3"
+        run: cargo test -p opale --locked --test yardstick -- --ignored --nocapture
 
   d3d12:
     name: D3D12 adapter (Windows${{ matrix.label }}, WARP)
@@ -98,6 +106,12 @@ jobs:
         run: cargo test --workspace --locked -- --nocapture --test-threads=1
       - name: Draw the largest scene on D3D12
         run: cargo test -p opale --locked --test render -- --ignored --nocapture the_largest_scene_fits_one_binding
+      - name: Measure what a sample costs at the size of a view
+        env:
+          OPALE_YARDSTICK_REFERENCE: "0"
+          OPALE_YARDSTICK_SAMPLES: "4"
+          OPALE_YARDSTICK_REPEATS: "3"
+        run: cargo test -p opale --locked --test yardstick -- --ignored --nocapture
 
   metal:
     name: Metal adapter (macOS)
@@ -113,6 +127,12 @@ jobs:
         run: cargo test --workspace --locked -- --nocapture --test-threads=1
       - name: Draw the largest scene on Metal
         run: cargo test -p opale --locked --test render -- --ignored --nocapture the_largest_scene_fits_one_binding
+      - name: Measure what a sample costs at the size of a view
+        env:
+          OPALE_YARDSTICK_REFERENCE: "0"
+          OPALE_YARDSTICK_SAMPLES: "4"
+          OPALE_YARDSTICK_REPEATS: "3"
+        run: cargo test -p opale --locked --test yardstick -- --ignored --nocapture
 
   # The mobile systems run the same test programs directly, not inside an
   # app: the simulator through `simctl spawn`, the emulator from its shell.
