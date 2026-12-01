@@ -17,6 +17,15 @@ fn camera(position: Vec3, target: Vec3, vertical_fov: f32) -> Camera {
     }
 }
 
+/// Settings for a render that is compared with a known answer. The path
+/// length limit is as far out as it goes, so it takes no part in the result.
+pub fn exact() -> Settings {
+    Settings {
+        max_bounces: Settings::MAX_BOUNCES,
+        ..Settings::default()
+    }
+}
+
 fn matte(color: Vec3) -> OpenPbr {
     OpenPbr {
         base_color: color,
@@ -84,7 +93,7 @@ pub async fn diffuse_sphere_in_uniform_light(engine: &Engine) {
     edit.environment(Environment::Uniform(light));
     let version = edit.commit();
     let view = camera([0.0, 0.0, 4.0], [0.0; 3], 0.6);
-    let image = render(engine, &version, view, 64, 64, Settings::default()).await;
+    let image = render(engine, &version, view, 64, 64, exact()).await;
     let expected = [0, 1, 2].map(|channel| albedo[channel] * light[channel]);
     assert_close(centre_mean(&image, 0.3), expected, 0.015, "the sphere");
     assert_eq!(
@@ -108,7 +117,7 @@ pub async fn diffuse_plane_under_uniform_light(engine: &Engine) {
     edit.environment(Environment::Uniform(light));
     let version = edit.commit();
     let view = camera([0.0, 3.0, 0.0], [0.0, 0.0, 0.01], 0.4);
-    let image = render(engine, &version, view, 64, 64, Settings::default()).await;
+    let image = render(engine, &version, view, 64, 64, exact()).await;
     let expected = [0, 1, 2].map(|channel| albedo[channel] * light[channel]);
     assert_close(centre_mean(&image, 0.8), expected, 0.015, "the plane");
 }
@@ -128,7 +137,7 @@ pub async fn mirror_metal_in_uniform_light(engine: &Engine) {
     edit.environment(Environment::Uniform(light));
     let version = edit.commit();
     let view = camera([0.0, 0.0, 4.0], [0.0; 3], 0.6);
-    let image = render(engine, &version, view, 64, 64, Settings::default()).await;
+    let image = render(engine, &version, view, 64, 64, exact()).await;
     assert_close(centre_mean(&image, 0.3), light, 0.015, "the mirror");
 }
 
@@ -155,7 +164,7 @@ pub async fn white_dielectric_in_uniform_light(engine: &Engine) {
     let version = edit.commit();
     for (roughness, [x, y, z]) in positions {
         let view = camera([x, y, z + 4.0], [x, y, z], 0.6);
-        let image = render(engine, &version, view, 48, 128, Settings::default()).await;
+        let image = render(engine, &version, view, 48, 128, exact()).await;
         assert_close(
             centre_mean(&image, 0.3),
             light,
@@ -212,7 +221,7 @@ pub async fn rough_metal_in_uniform_light(engine: &Engine) {
     let version = edit.commit();
     // A narrow view of the point that faces the camera.
     let view = camera([0.0, 0.0, 4.0], [0.0; 3], 0.02);
-    let image = render(engine, &version, view, 32, 256, Settings::default()).await;
+    let image = render(engine, &version, view, 32, 256, exact()).await;
     let expected = conductor_albedo(f64::from(roughness * roughness), 0.9999) as f32;
     assert!((0.6..0.8).contains(&expected), "{expected}");
     assert_close(
@@ -255,9 +264,8 @@ pub async fn plane_under_a_square_light(engine: &Engine) {
     let view = camera([2.0, 1.5, 2.0], [0.0; 3], 0.004);
     for sampling in [Sampling::Mis, Sampling::Light, Sampling::Material] {
         let settings = Settings {
-            max_bounces: 1,
             sampling,
-            ..Settings::default()
+            ..exact()
         };
         let samples = if sampling == Sampling::Material {
             256
@@ -289,7 +297,7 @@ pub async fn constant_environment_image_matches_uniform_light(engine: &Engine) {
     edit.environment(Environment::image(8, 4, vec![light; 32]).expect("a valid image"));
     let version = edit.commit();
     let view = camera([0.0, 0.0, 4.0], [0.0; 3], 0.6);
-    let image = render(engine, &version, view, 64, 64, Settings::default()).await;
+    let image = render(engine, &version, view, 64, 64, exact()).await;
     let expected = [0, 1, 2].map(|channel| albedo[channel] * light[channel]);
     assert_close(centre_mean(&image, 0.3), expected, 0.02, "the sphere");
     assert_eq!(
@@ -319,7 +327,7 @@ pub async fn half_lit_environment_image_over_a_plane(engine: &Engine) {
     for sampling in [Sampling::Mis, Sampling::Light, Sampling::Material] {
         let settings = Settings {
             sampling,
-            ..Settings::default()
+            ..exact()
         };
         let image = render(engine, &version, view, 48, 64, settings).await;
         assert_close(
@@ -375,9 +383,8 @@ pub async fn the_three_sampling_modes_agree(engine: &Engine) {
     let mut images = Vec::new();
     for sampling in [Sampling::Mis, Sampling::Light, Sampling::Material] {
         let settings = Settings {
-            max_bounces: 4,
             sampling,
-            ..Settings::default()
+            ..exact()
         };
         // Nine cells of 256 pixels: measured on Metal, one run is within about
         // 1% of the mean of many, so 5% is well outside the noise.

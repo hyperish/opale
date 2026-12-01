@@ -127,7 +127,7 @@ async fn the_reference_scenes_render_in_the_browser() {
         let started = js_sys::Date::now();
         let settings = opale::Settings {
             seed,
-            ..opale::Settings::default()
+            ..checks::exact()
         };
         let image = checks::render_reference(&engine, &scene, samples, settings).await;
         console_log!(

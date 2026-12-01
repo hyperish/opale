@@ -43,7 +43,7 @@ fn the_adapter_matches_the_reference_images() {
             checks::TEST_SAMPLES,
             opale::Settings {
                 seed: checks::TEST_SEED,
-                ..opale::Settings::default()
+                ..checks::exact()
             },
         ));
         println!(
@@ -58,7 +58,7 @@ fn the_adapter_matches_the_reference_images() {
 /// The comparison can tell a wrong image from noise: a render that loses the
 /// light of every bounce after the second is outside the tolerance.
 #[test]
-fn a_render_with_fewer_bounces_is_outside_the_tolerance() {
+fn a_render_with_two_bounces_is_outside_the_tolerance() {
     for name in checks::REFERENCE_SCENES {
         let engine = native_engine();
         let scene = checks::reference_scene(&engine, name);
