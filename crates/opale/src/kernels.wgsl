@@ -767,10 +767,19 @@ fn sample_through(material: u32, wo: vec3<f32>, u: vec3<f32>, inside: bool) -> S
             return result;
         }
         let h = sample_visible_normal(wo, alpha, u.xy);
+        // A rough facet can reflect below the surface or refract above it.
+        // `evaluate_through` gives each side to one of the two, so a
+        // direction that lands on the other one's side is not a sample.
         if u.z < boundary * fresnel_dielectric(dot(wo, h), ratio) {
-            result.wi = reflect(-wo, h);
+            let wi = reflect(-wo, h);
+            if wi.z > 0.0 {
+                result.wi = wi;
+            }
         } else {
-            result.wi = refract(-wo, h, 1.0 / ratio);
+            let wi = refract(-wo, h, 1.0 / ratio);
+            if wi.z < 0.0 {
+                result.wi = wi;
+            }
         }
         return result;
     }

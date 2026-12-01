@@ -431,7 +431,9 @@ fn glass(roughness: f32) -> OpenPbr {
 /// gets, so in uniform light it shows that light from everywhere: the
 /// reflection, the refraction in and out, the reflections inside and the
 /// start of every ray on the right side of the surface all have to be right
-/// for that.
+/// for that. The sphere has a normal at each corner, so this also covers
+/// directions that are on one side of a triangle and the other side of its
+/// normal.
 pub async fn clear_glass_in_uniform_light(engine: &Engine) {
     let light = [0.9, 1.2, 0.6];
     let mut edit = engine.scene().edit();
@@ -451,6 +453,12 @@ pub async fn clear_glass_in_uniform_light(engine: &Engine) {
     edit.instances(ball, clear, &[Transform::IDENTITY]);
     edit.instances(ball, tinted, &[Transform::translation([1000.0, 0.0, 0.0])]);
     edit.instances(ball, frosted, &[Transform::translation([2000.0, 0.0, 0.0])]);
+    let half = edit.material(OpenPbr {
+        base_color: [1.0; 3],
+        transmission_weight: 0.5,
+        ..glass(0.0)
+    });
+    edit.instances(ball, half, &[Transform::translation([3000.0, 0.0, 0.0])]);
     edit.environment(Environment::Uniform(light));
     let version = edit.commit();
 
@@ -483,6 +491,23 @@ pub async fn clear_glass_in_uniform_light(engine: &Engine) {
         shown[0] / light[0]
     );
     assert!(shown[0] <= light[0] * 1.01 && shown[0] >= light[0] * 0.8);
+
+    // Half of what the boundary does not reflect passes through and half
+    // meets a white diffuse base. Neither absorbs, so the light is all there.
+    let image = render(engine, &version, view(3000.0), 48, 256, exact()).await;
+    let cells = grid_means(&image, 4);
+    println!(
+        "a transmission weight of 0.5 over a white base: the cells are within {:.2}% of the light",
+        100.0 * furthest(&cells, light)
+    );
+    for (cell, mean) in cells.into_iter().enumerate() {
+        assert_close(
+            mean,
+            light,
+            0.02,
+            &format!("cell {cell} of the half transmitting sphere"),
+        );
+    }
 }
 
 /// A wide slab seen head-on in uniform light. With reflectivity `R` at the
@@ -504,6 +529,15 @@ pub async fn absorbing_slab_seen_head_on(engine: &Engine) {
         ..glass(0.0)
     });
     edit.instances(slab, tinted, &[Transform::IDENTITY]);
+    let surface_tint = edit.material(OpenPbr {
+        transmission_color: left,
+        ..glass(0.0)
+    });
+    edit.instances(
+        slab,
+        surface_tint,
+        &[Transform::translation([1000.0, 0.0, 0.0])],
+    );
     edit.environment(Environment::Uniform(light));
     let version = edit.commit();
     // Narrow enough that every ray meets the slab within 0.6° of its normal.
@@ -525,6 +559,24 @@ pub async fn absorbing_slab_seen_head_on(engine: &Engine) {
         100.0 * furthest(&[shown], expected)
     );
     assert_close(shown, expected, 0.01, "the slab");
+
+    // Without a depth the colour tints each refraction instead, once on the
+    // way in and once on the way out, whatever happens in between.
+    let view = camera([1000.0, 0.0, 40.0], [1000.0, 0.0, 0.0], 0.02);
+    let image = render(engine, &version, view, 48, 256, exact()).await;
+    let expected = [0, 1, 2].map(|channel| {
+        let tint = f64::from(left[channel]).powi(2);
+        let bounces = 1.0 - reflected * reflected;
+        let through = (1.0 - reflected).powi(2) * tint / bounces;
+        let back = reflected + reflected * (1.0 - reflected).powi(2) * tint / bounces;
+        (f64::from(light[channel]) * (through + back)) as f32
+    });
+    let shown = centre_mean(&image, 0.5);
+    println!(
+        "slab with a tint: shows {shown:?}, the closed form gives {expected:?} ({:.2}% apart)",
+        100.0 * furthest(&[shown], expected)
+    );
+    assert_close(shown, expected, 0.01, "the slab with a tint");
 }
 
 /// A sheet that is not closed has its medium on the whole far side. Light
@@ -602,12 +654,24 @@ pub async fn the_three_sampling_modes_agree_through_glass(engine: &Engine) {
             sampling,
             ..exact()
         };
+        // Material sampling alone finds the lamp through the glass only by
+        // chance, so it is the noisiest of the three. Measured on Metal at
+        // these 2,048 samples, the modes are at most 1.1% apart.
         images.push(grid_means(
-            &render(engine, &version, view, 48, 1024, settings).await,
+            &render(engine, &version, view, 48, 2048, settings).await,
             3,
         ));
     }
     for (name, other) in [("light", &images[1]), ("material", &images[2])] {
+        let apart = images[0]
+            .iter()
+            .zip(other)
+            .map(|(mis, alone)| furthest(&[*alone], *mis))
+            .fold(0.0, f32::max);
+        println!(
+            "through glass, {name} sampling alone is within {:.2}% of both together",
+            100.0 * apart
+        );
         for (cell, (mis, alone)) in images[0].iter().zip(other).enumerate() {
             assert_close(
                 *alone,
@@ -617,6 +681,46 @@ pub async fn the_three_sampling_modes_agree_through_glass(engine: &Engine) {
             );
         }
     }
+    // The roughest boundary in uniform light, where the three ways differ
+    // most if the density of the sampled directions is not the one the
+    // weights assume: a direction refracted above the surface or reflected
+    // below it counted as the other kind put them 38% apart here.
+    let mut edit = engine.scene().edit();
+    let ball = edit.mesh(sphere(32, 64));
+    let roughest = edit.material(glass(1.0));
+    edit.instances(
+        ball,
+        roughest,
+        &[Transform::translation([5000.0, 0.0, 0.0])],
+    );
+    edit.environment(Environment::Uniform([1.0; 3]));
+    let version = edit.commit();
+    let view = camera([5000.0, 0.0, 4.0], [5000.0, 0.0, 0.0], 0.6);
+    let mut shown = Vec::new();
+    for sampling in [Sampling::Mis, Sampling::Light, Sampling::Material] {
+        let settings = Settings {
+            sampling,
+            ..exact()
+        };
+        let image = render(engine, &version, view, 48, 1024, settings).await;
+        shown.push(centre_mean(&image, 0.3));
+    }
+    println!(
+        "the roughest glass in uniform light shows {:.3} of it; alone, light sampling {:.3} and material sampling {:.3}",
+        shown[0][0], shown[1][0], shown[2][0]
+    );
+    assert_close(
+        shown[1],
+        shown[0],
+        0.02,
+        "the roughest glass with light sampling alone",
+    );
+    assert_close(
+        shown[2],
+        shown[0],
+        0.02,
+        "the roughest glass with material sampling alone",
+    );
 }
 
 /// The same seed repeats an image exactly, and another seed does not.
