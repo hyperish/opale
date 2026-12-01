@@ -93,8 +93,17 @@ jobs:
         include:
           - runner: windows-2025
             label: ""
+            warp: ""
+            warp_sha256: ""
+          # The software adapter that comes with this runner's Windows
+          # (10.0.26100.9818) ends the process on a larger shade kernel: the
+          # code it generates for arm64 stores through a bad address. The
+          # one Microsoft publishes on its own runs the same kernel. See
+          # "Windows arm64의 WARP" in docs/05-implementation-plan.md.
           - runner: windows-11-arm
             label: " arm64"
+            warp: "1.0.22"
+            warp_sha256: afc058f4d1066edc4231a38f3ab3592b1930f7287d4ac700e6a056e0874bb0be
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
@@ -103,6 +112,29 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Put the software adapter Microsoft publishes beside the tests
+        if: matrix.warp != ''
+        shell: bash
+        env:
+          WARP: ${{ matrix.warp }}
+          WARP_SHA256: ${{ matrix.warp_sha256 }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --silent --show-error --location --fail --retry 5 --output warp.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$WARP/microsoft.direct3d.warp.$WARP.nupkg"
+          echo "$WARP_SHA256  warp.nupkg" | sha256sum --check
+          unzip -j -o warp.nupkg build/native/bin/arm64/d3d10warp.dll -d warp
+          cd "$GITHUB_WORKSPACE"
+          # Direct3D looks for d3d10warp.dll in the directory of the program
+          # before it looks in Windows.
+          cargo test --workspace --locked --no-run
+          cargo test -p opale --locked --no-run
+          find target/debug -name '*.exe' | while read -r program; do
+            cp "$RUNNER_TEMP/warp/d3d10warp.dll" "$(dirname "$program")/"
+          done
+          # The adapter says which one it is. Without this line a library
+          # that was not picked up would go unnoticed.
+          cargo test -p opale --locked --test adapters -- --nocapture the_requested_adapter_opens_with_webgpu_default_limits | tee "$RUNNER_TEMP/adapter.txt"
+          grep -F "| $WARP.0 |" "$RUNNER_TEMP/adapter.txt"
       - name: Run the tests on D3D12
         run: cargo test --workspace --locked -- --nocapture --test-threads=1
       - name: Draw the largest scene on D3D12
