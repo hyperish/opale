@@ -1,13 +1,55 @@
-//! The environment check on the WebGPU adapter, in a headless browser.
+//! The WebGPU adapter in a headless browser: the environment check, the path
+//! tracer checks, and the reference scenes.
 //!
-//! Run with `cargo test --target wasm32-unknown-unknown -p opale --test web`.
-//! `tests/browser/` has the Chrome options for SwiftShader and for the GPU.
+//! Run with `python3 crates/opale/tests/browser/run.py`, which also compares
+//! the images the browser draws with the reference images. `tests/browser/`
+//! has the Chrome options for SwiftShader and for the GPU.
 #![cfg(target_arch = "wasm32")]
 
+mod common;
+
+use common::checks;
 use opale::{Adapter, Engine};
 use wasm_bindgen_test::{console_log, wasm_bindgen_test, wasm_bindgen_test_configure};
 
 wasm_bindgen_test_configure!(run_in_browser);
+
+macro_rules! on_webgpu {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[wasm_bindgen_test]
+            async fn $name() {
+                let engine = engine().await;
+                let started = js_sys::Date::now();
+                checks::$name(&engine).await;
+                console_log!("{}: {:.0} ms", stringify!($name), js_sys::Date::now() - started);
+            }
+        )*
+    };
+}
+
+// The same checks as `render.rs` runs on the native adapters. The browser has
+// one thread, so the concurrency checks interleave on it.
+on_webgpu!(
+    diffuse_sphere_in_uniform_light,
+    diffuse_plane_under_uniform_light,
+    mirror_metal_in_uniform_light,
+    white_dielectric_in_uniform_light,
+    rough_metal_in_uniform_light,
+    plane_under_a_square_light,
+    constant_environment_image_matches_uniform_light,
+    half_lit_environment_image_over_a_plane,
+    the_three_sampling_modes_agree,
+    the_same_seed_repeats_the_image,
+    a_render_keeps_its_version_through_commits,
+    a_view_and_a_final_render_advance_together,
+    a_view_accumulates_the_image_a_final_render_draws,
+    a_view_recovers_from_a_zero_size,
+    a_view_follows_the_latest_version,
+    a_version_of_another_scene_renders_as_itself,
+    a_lost_device_is_an_error,
+    requests_beyond_the_limits_are_errors,
+);
 
 async fn engine() -> Engine {
     let engine = Engine::new(Adapter::WebGpu)
@@ -60,4 +102,63 @@ async fn browser_gpu() -> String {
         .ok()
         .and_then(|info| info.as_string())
         .unwrap_or_default()
+}
+
+/// Where `tests/browser/run.py` listens for the images, and whether it wants
+/// the reference images or the ones to compare with them.
+const IMAGE_SINK: Option<&str> = option_env!("OPALE_IMAGE_SINK");
+const IMAGE_ROLE: Option<&str> = option_env!("OPALE_IMAGE_ROLE");
+
+/// The FLIP metric does not run in the browser, so the images go to
+/// `tests/browser/run.py`, which compares them afterwards. The same test
+/// renders the reference images when the script asks for them.
+#[wasm_bindgen_test]
+async fn the_reference_scenes_render_in_the_browser() {
+    let sink = IMAGE_SINK
+        .expect("the images need somewhere to go: run python3 crates/opale/tests/browser/run.py");
+    let (samples, seed) = match IMAGE_ROLE {
+        Some("reference") => (checks::REFERENCE_SAMPLES, checks::REFERENCE_SEED),
+        _ => (checks::TEST_SAMPLES, checks::TEST_SEED),
+    };
+    console_log!("images drawn by: {}", browser_gpu().await);
+    for name in checks::REFERENCE_SCENES {
+        let engine = engine().await;
+        let scene = checks::reference_scene(&engine, name);
+        let started = js_sys::Date::now();
+        let settings = opale::Settings {
+            seed,
+            ..opale::Settings::default()
+        };
+        let image = checks::render_reference(&engine, &scene, samples, settings).await;
+        console_log!(
+            "{name}: {samples} samples, seed {seed}, {:.0} ms",
+            js_sys::Date::now() - started
+        );
+        assert!(
+            image.pixels.iter().all(
+                |pixel| pixel[3] == 1.0 && pixel[..3].iter().all(|channel| channel.is_finite())
+            ),
+            "{name} has a pixel without a finite colour"
+        );
+        post(&format!("{sink}/{name}.pfm"), &common::to_pfm(&image)).await;
+    }
+}
+
+/// Sends `bytes` to the image sink and fails unless it took them.
+async fn post(url: &str, bytes: &[u8]) {
+    let send = js_sys::Function::new_with_args(
+        "url, body",
+        "return fetch(url, { method: 'POST', body }).then(response => { \
+         if (!response.ok) throw new Error(`the sink answered ${response.status}`); })",
+    );
+    let promise = send
+        .call2(
+            &wasm_bindgen::JsValue::NULL,
+            &url.into(),
+            &js_sys::Uint8Array::from(bytes),
+        )
+        .expect("the browser has fetch");
+    wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
+        .await
+        .unwrap_or_else(|error| panic!("the image sink at {url} must take the image: {error:?}"));
 }

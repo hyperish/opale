@@ -1,0 +1,915 @@
+//! Test bodies that run unchanged on the native adapters and in the browser.
+
+use super::{centre_mean, cuboid, grid_means, largest_difference, quad, sphere, together};
+use opale::{
+    Camera, Engine, Environment, Error, Extent, Image, Light, OpenPbr, RenderDesc, Sampling,
+    Settings, Transform, Vec3, Version,
+};
+
+const UP: Vec3 = [0.0, 1.0, 0.0];
+
+fn camera(position: Vec3, target: Vec3, vertical_fov: f32) -> Camera {
+    Camera {
+        position,
+        target,
+        up: UP,
+        vertical_fov,
+    }
+}
+
+fn matte(color: Vec3) -> OpenPbr {
+    OpenPbr {
+        base_color: color,
+        specular_weight: 0.0,
+        ..OpenPbr::default()
+    }
+}
+
+async fn render(
+    engine: &Engine,
+    version: &Version,
+    camera: Camera,
+    side: u32,
+    samples: u32,
+    settings: Settings,
+) -> Image {
+    engine
+        .render(RenderDesc {
+            version: version.clone(),
+            camera,
+            extent: Extent::new(side, side),
+            samples,
+            settings,
+        })
+        .finish()
+        .await
+        .expect("the render finishes")
+}
+
+#[track_caller]
+fn assert_close(actual: [f32; 3], expected: [f32; 3], tolerance: f32, what: &str) {
+    for channel in 0..3 {
+        let error = (actual[channel] - expected[channel]).abs();
+        assert!(
+            error <= tolerance * expected[channel].abs().max(1e-3),
+            "{what}: got {actual:?}, expected {expected:?} within {}%",
+            tolerance * 100.0
+        );
+    }
+}
+
+/// Lets the other future of [`together`] run.
+async fn breathe() {
+    let mut waited = false;
+    std::future::poll_fn(|context| {
+        if std::mem::replace(&mut waited, true) {
+            std::task::Poll::Ready(())
+        } else {
+            context.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+}
+
+// ------------------------------------------------------- analytic checks
+
+/// A convex diffuse object in uniform light shows albedo × radiance.
+pub async fn diffuse_sphere_in_uniform_light(engine: &Engine) {
+    let (albedo, light) = ([0.2, 0.5, 0.8], [1.0, 0.5, 2.0]);
+    let mut edit = engine.scene().edit();
+    let ball = edit.mesh(sphere(24, 48));
+    let paint = edit.material(matte(albedo));
+    edit.instances(ball, paint, &[Transform::IDENTITY]);
+    edit.environment(Environment::Uniform(light));
+    let version = edit.commit();
+    let view = camera([0.0, 0.0, 4.0], [0.0; 3], 0.6);
+    let image = render(engine, &version, view, 64, 64, Settings::default()).await;
+    let expected = [0, 1, 2].map(|channel| albedo[channel] * light[channel]);
+    assert_close(centre_mean(&image, 0.3), expected, 0.015, "the sphere");
+    assert_eq!(
+        image.pixels[0],
+        [light[0], light[1], light[2], 1.0],
+        "the background"
+    );
+}
+
+/// A large diffuse plane under uniform light shows albedo × radiance.
+pub async fn diffuse_plane_under_uniform_light(engine: &Engine) {
+    let (albedo, light) = ([0.7, 0.4, 0.1], [0.8, 1.6, 2.4]);
+    let mut edit = engine.scene().edit();
+    let floor = edit.mesh(quad(
+        [-50.0, 0.0, 50.0],
+        [100.0, 0.0, 0.0],
+        [0.0, 0.0, -100.0],
+    ));
+    let paint = edit.material(matte(albedo));
+    edit.instances(floor, paint, &[Transform::IDENTITY]);
+    edit.environment(Environment::Uniform(light));
+    let version = edit.commit();
+    let view = camera([0.0, 3.0, 0.0], [0.0, 0.0, 0.01], 0.4);
+    let image = render(engine, &version, view, 64, 64, Settings::default()).await;
+    let expected = [0, 1, 2].map(|channel| albedo[channel] * light[channel]);
+    assert_close(centre_mean(&image, 0.8), expected, 0.015, "the plane");
+}
+
+/// A mirror-like metal with reflectivity 1 in uniform light shows the light.
+pub async fn mirror_metal_in_uniform_light(engine: &Engine) {
+    let light = [1.5, 1.0, 0.5];
+    let mut edit = engine.scene().edit();
+    let ball = edit.mesh(sphere(24, 48));
+    let chrome = edit.material(OpenPbr {
+        base_color: [1.0; 3],
+        base_metalness: 1.0,
+        specular_roughness: 0.0,
+        ..OpenPbr::default()
+    });
+    edit.instances(ball, chrome, &[Transform::IDENTITY]);
+    edit.environment(Environment::Uniform(light));
+    let version = edit.commit();
+    let view = camera([0.0, 0.0, 4.0], [0.0; 3], 0.6);
+    let image = render(engine, &version, view, 64, 64, Settings::default()).await;
+    assert_close(centre_mean(&image, 0.3), light, 0.015, "the mirror");
+}
+
+/// A white dielectric keeps all the light it receives: what its specular
+/// layer does not reflect, its base does. In uniform light it shows the light,
+/// whatever its roughness.
+pub async fn white_dielectric_in_uniform_light(engine: &Engine) {
+    let light = [0.9, 1.2, 0.6];
+    let mut edit = engine.scene().edit();
+    let ball = edit.mesh(sphere(32, 64));
+    let mut positions = Vec::new();
+    for (index, roughness) in [0.1, 0.5, 1.0].into_iter().enumerate() {
+        let paint = edit.material(OpenPbr {
+            base_color: [1.0; 3],
+            specular_roughness: roughness,
+            ..OpenPbr::default()
+        });
+        // Far enough apart that no sphere lights another.
+        let position = [index as f32 * 1000.0, 0.0, 0.0];
+        edit.instances(ball, paint, &[Transform::translation(position)]);
+        positions.push((roughness, position));
+    }
+    edit.environment(Environment::Uniform(light));
+    let version = edit.commit();
+    for (roughness, [x, y, z]) in positions {
+        let view = camera([x, y, z + 4.0], [x, y, z], 0.6);
+        let image = render(engine, &version, view, 48, 128, Settings::default()).await;
+        assert_close(
+            centre_mean(&image, 0.3),
+            light,
+            0.01,
+            &format!("the dielectric of roughness {roughness}"),
+        );
+    }
+}
+
+/// The fraction of light a rough conductor of reflectivity 1 reflects towards
+/// a viewer at cosine `mu`, by quadrature over the incoming directions. It is
+/// below 1 because the microfacet model drops light that hits two facets.
+fn conductor_albedo(alpha: f64, mu: f64) -> f64 {
+    const STEPS: usize = 256;
+    let lambda = |cosine: f64| {
+        let tan2 = (1.0 - cosine * cosine).max(0.0) / (cosine * cosine);
+        0.5 * ((1.0 + alpha * alpha * tan2).sqrt() - 1.0)
+    };
+    let out = [(1.0 - mu * mu).sqrt(), 0.0, mu];
+    let mut total = 0.0;
+    for polar in 0..STEPS {
+        let cosine = (polar as f64 + 0.5) / STEPS as f64;
+        let sine = (1.0 - cosine * cosine).sqrt();
+        for around in 0..STEPS {
+            let phi = 2.0 * core::f64::consts::PI * (around as f64 + 0.5) / STEPS as f64;
+            let incoming = [sine * phi.cos(), sine * phi.sin(), cosine];
+            let half = [0, 1, 2].map(|axis| out[axis] + incoming[axis]);
+            let length = half.iter().map(|part| part * part).sum::<f64>().sqrt();
+            let facet = half[2] / length;
+            let spread = facet * facet * (alpha * alpha - 1.0) + 1.0;
+            let normals = alpha * alpha / (core::f64::consts::PI * spread * spread);
+            let visible = 1.0 / (1.0 + lambda(mu) + lambda(cosine));
+            // The cosine of the rendering equation cancels the one in the BRDF.
+            total += normals * visible / (4.0 * mu);
+        }
+    }
+    total * 2.0 * core::f64::consts::PI / (STEPS * STEPS) as f64
+}
+
+/// A rough metal of reflectivity 1 in uniform light shows the light times
+/// the albedo of its microfacet lobe, which quadrature gives independently.
+pub async fn rough_metal_in_uniform_light(engine: &Engine) {
+    let roughness = 0.7f32;
+    let mut edit = engine.scene().edit();
+    let ball = edit.mesh(sphere(48, 96));
+    let metal = edit.material(OpenPbr {
+        base_color: [1.0; 3],
+        base_metalness: 1.0,
+        specular_roughness: roughness,
+        ..OpenPbr::default()
+    });
+    edit.instances(ball, metal, &[Transform::IDENTITY]);
+    edit.environment(Environment::Uniform([1.0; 3]));
+    let version = edit.commit();
+    // A narrow view of the point that faces the camera.
+    let view = camera([0.0, 0.0, 4.0], [0.0; 3], 0.02);
+    let image = render(engine, &version, view, 32, 256, Settings::default()).await;
+    let expected = conductor_albedo(f64::from(roughness * roughness), 0.9999) as f32;
+    assert!((0.6..0.8).contains(&expected), "{expected}");
+    assert_close(
+        centre_mean(&image, 0.9),
+        [expected; 3],
+        0.015,
+        "the rough metal",
+    );
+}
+
+/// The point under the centre of a square light on a parallel diffuse plane
+/// has the irradiance of the closed-form form factor.
+pub async fn plane_under_a_square_light(engine: &Engine) {
+    let (albedo, radiance, side, height) = (0.8f32, 10.0f32, 1.0f32, 1.0f32);
+    let mut edit = engine.scene().edit();
+    let floor = edit.mesh(quad(
+        [-20.0, 0.0, 20.0],
+        [40.0, 0.0, 0.0],
+        [0.0, 0.0, -40.0],
+    ));
+    let paint = edit.material(matte([albedo; 3]));
+    edit.instances(floor, paint, &[Transform::IDENTITY]);
+    let half = side * 0.5;
+    // `edge_u × edge_v` points down, towards the plane.
+    edit.light(Light::area(
+        [-half, height, -half],
+        [side, 0.0, 0.0],
+        [0.0, 0.0, side],
+        [radiance; 3],
+    ));
+    let version = edit.commit();
+
+    // Irradiance below the centre is four times that below the corner of a
+    // quarter of the light.
+    let term = half / half.hypot(height) * (half / half.hypot(height)).atan();
+    let irradiance = 2.0 * radiance * (term + term);
+    let expected = albedo * irradiance / core::f32::consts::PI;
+
+    // A view narrow enough that every pixel sees the point below the centre.
+    let view = camera([2.0, 1.5, 2.0], [0.0; 3], 0.004);
+    for sampling in [Sampling::Mis, Sampling::Light, Sampling::Material] {
+        let settings = Settings {
+            max_bounces: 1,
+            sampling,
+            ..Settings::default()
+        };
+        let samples = if sampling == Sampling::Material {
+            256
+        } else {
+            64
+        };
+        let image = render(engine, &version, view, 48, samples, settings).await;
+        let tolerance = if sampling == Sampling::Material {
+            0.03
+        } else {
+            0.01
+        };
+        assert_close(
+            centre_mean(&image, 0.9),
+            [expected; 3],
+            tolerance,
+            &format!("under the light with {sampling:?}"),
+        );
+    }
+}
+
+/// An environment image of one colour lights like uniform light.
+pub async fn constant_environment_image_matches_uniform_light(engine: &Engine) {
+    let (albedo, light) = ([0.6, 0.6, 0.3], [0.5, 1.0, 1.5]);
+    let mut edit = engine.scene().edit();
+    let ball = edit.mesh(sphere(24, 48));
+    let paint = edit.material(matte(albedo));
+    edit.instances(ball, paint, &[Transform::IDENTITY]);
+    edit.environment(Environment::image(8, 4, vec![light; 32]).expect("a valid image"));
+    let version = edit.commit();
+    let view = camera([0.0, 0.0, 4.0], [0.0; 3], 0.6);
+    let image = render(engine, &version, view, 64, 64, Settings::default()).await;
+    let expected = [0, 1, 2].map(|channel| albedo[channel] * light[channel]);
+    assert_close(centre_mean(&image, 0.3), expected, 0.02, "the sphere");
+    assert_eq!(
+        image.pixels[0],
+        [light[0], light[1], light[2], 1.0],
+        "the background"
+    );
+}
+
+/// A plane facing up under an image whose upper half is lit shows
+/// albedo × radiance, whichever way the light is found.
+pub async fn half_lit_environment_image_over_a_plane(engine: &Engine) {
+    let (albedo, sky) = (0.5f32, [2.0, 1.0, 0.5]);
+    let mut pixels = vec![sky; 16 * 4];
+    pixels.extend(vec![[0.0; 3]; 16 * 4]);
+    let mut edit = engine.scene().edit();
+    let floor = edit.mesh(quad(
+        [-50.0, 0.0, 50.0],
+        [100.0, 0.0, 0.0],
+        [0.0, 0.0, -100.0],
+    ));
+    let paint = edit.material(matte([albedo; 3]));
+    edit.instances(floor, paint, &[Transform::IDENTITY]);
+    edit.environment(Environment::image(16, 8, pixels).expect("a valid image"));
+    let version = edit.commit();
+    let view = camera([0.0, 3.0, 0.0], [0.0, 0.0, 0.01], 0.4);
+    for sampling in [Sampling::Mis, Sampling::Light, Sampling::Material] {
+        let settings = Settings {
+            sampling,
+            ..Settings::default()
+        };
+        let image = render(engine, &version, view, 48, 64, settings).await;
+        assert_close(
+            centre_mean(&image, 0.8),
+            sky.map(|channel| channel * albedo),
+            0.02,
+            &format!("the plane with {sampling:?}"),
+        );
+    }
+}
+
+fn glossy_scene(engine: &Engine) -> (Version, Camera) {
+    let mut edit = engine.scene().edit();
+    let floor = edit.mesh(quad(
+        [-10.0, 0.0, 10.0],
+        [20.0, 0.0, 0.0],
+        [0.0, 0.0, -20.0],
+    ));
+    let ball = edit.mesh(sphere(24, 48));
+    let ground = edit.material(OpenPbr {
+        base_color: [0.7, 0.6, 0.5],
+        specular_roughness: 0.5,
+        ..OpenPbr::default()
+    });
+    let lacquer = edit.material(OpenPbr {
+        base_color: [0.7, 0.1, 0.1],
+        specular_roughness: 0.4,
+        ..OpenPbr::default()
+    });
+    let brass = edit.material(OpenPbr {
+        base_color: [0.9, 0.7, 0.3],
+        base_metalness: 1.0,
+        specular_roughness: 0.5,
+        ..OpenPbr::default()
+    });
+    edit.instances(floor, ground, &[Transform::IDENTITY]);
+    edit.instances(ball, lacquer, &[Transform::translation([-1.1, 1.0, 0.0])]);
+    edit.instances(ball, brass, &[Transform::translation([1.1, 1.0, 0.0])]);
+    edit.light(Light::area(
+        [-1.5, 4.0, -1.5],
+        [3.0, 0.0, 0.0],
+        [0.0, 0.0, 3.0],
+        [6.0, 6.0, 5.0],
+    ));
+    edit.environment(Environment::Uniform([0.3, 0.35, 0.4]));
+    (edit.commit(), camera([0.0, 2.5, 6.0], [0.0, 0.8, 0.0], 0.7))
+}
+
+/// Light sampling alone, material sampling alone and both with multiple
+/// importance sampling converge to the same image.
+pub async fn the_three_sampling_modes_agree(engine: &Engine) {
+    let (version, view) = glossy_scene(engine);
+    let mut images = Vec::new();
+    for sampling in [Sampling::Mis, Sampling::Light, Sampling::Material] {
+        let settings = Settings {
+            max_bounces: 4,
+            sampling,
+            ..Settings::default()
+        };
+        // Nine cells of 256 pixels: measured on Metal, one run is within about
+        // 1% of the mean of many, so 5% is well outside the noise.
+        images.push(grid_means(
+            &render(engine, &version, view, 48, 256, settings).await,
+            3,
+        ));
+    }
+    for (name, other) in [("light", &images[1]), ("material", &images[2])] {
+        for (cell, (mis, alone)) in images[0].iter().zip(other).enumerate() {
+            assert_close(
+                *alone,
+                *mis,
+                0.05,
+                &format!("cell {cell} with {name} sampling alone"),
+            );
+        }
+    }
+}
+
+/// The same seed repeats an image exactly, and another seed does not.
+pub async fn the_same_seed_repeats_the_image(engine: &Engine) {
+    let (version, view) = glossy_scene(engine);
+    let settings = Settings {
+        max_bounces: 3,
+        ..Settings::default()
+    };
+    let first = render(engine, &version, view, 32, 8, settings).await;
+    let again = render(engine, &version, view, 32, 8, settings).await;
+    assert_eq!(largest_difference(&first, &again), 0.0);
+    let other = Settings {
+        seed: 1,
+        ..settings
+    };
+    let different = render(engine, &version, view, 32, 8, other).await;
+    assert!(largest_difference(&first, &different) > 0.01);
+}
+
+// ------------------------------------------------------------ concurrency
+
+fn repaint(engine: &Engine, ball: opale::MaterialId, color: Vec3) -> Version {
+    let mut edit = engine.scene().edit();
+    edit.set_material(ball, matte(color));
+    edit.commit()
+}
+
+/// A render that commits interleave with still draws the version it pinned,
+/// and the next render draws the new one. One thread: the commits run in the
+/// gaps where the render waits for the GPU.
+pub async fn a_render_keeps_its_version_through_commits(engine: &Engine) {
+    let mut edit = engine.scene().edit();
+    let mesh = edit.mesh(sphere(16, 32));
+    let ball = edit.material(matte([0.8, 0.2, 0.2]));
+    edit.instances(mesh, ball, &[Transform::IDENTITY]);
+    edit.environment(Environment::Uniform([1.0; 3]));
+    let pinned = edit.commit();
+    let view = camera([0.0, 0.0, 4.0], [0.0; 3], 0.6);
+    let settings = Settings::default();
+    // Enough samples that the render takes several batches on any adapter.
+    const SAMPLES: u32 = 64;
+    let alone = render(engine, &pinned, view, 48, SAMPLES, settings).await;
+
+    let mut job = engine.render(RenderDesc {
+        version: pinned.clone(),
+        camera: view,
+        extent: Extent::new(48, 48),
+        samples: SAMPLES,
+        settings,
+    });
+    let commits = std::cell::Cell::new(0u32);
+    let rendering = async {
+        while job.advance().await.expect("a batch").samples < SAMPLES {
+            breathe().await;
+        }
+        let during = commits.get();
+        (job.preview().await.expect("the image"), during)
+    };
+    let editing = async {
+        for step in 0u8..12 {
+            let shade = f32::from(step) / 12.0;
+            let _ = repaint(engine, ball, [shade, 1.0 - shade, 0.5]);
+            commits.set(commits.get() + 1);
+            breathe().await;
+        }
+    };
+    let ((image, during), ()) = together(rendering, editing).await;
+    assert_eq!(commits.get(), 12);
+    assert!(
+        during >= 2,
+        "only {during} commits landed while the render was running"
+    );
+    assert_eq!(
+        largest_difference(&image, &alone),
+        0.0,
+        "the pinned version changed"
+    );
+
+    let latest = engine.scene().latest();
+    assert_eq!(latest.id(), pinned.id() + 12);
+    let after = render(engine, &latest, view, 48, SAMPLES, settings).await;
+    assert!(
+        largest_difference(&after, &alone) > 0.1,
+        "the new version looks the same"
+    );
+}
+
+/// A real-time view and a final render of one engine both gain samples while
+/// the other is running.
+pub async fn a_view_and_a_final_render_advance_together(engine: &Engine) {
+    const SAMPLES: u32 = 64;
+    let (version, view) = glossy_scene(engine);
+    let extent = Extent::new(48, 48);
+    let mut job = engine.render(RenderDesc {
+        version,
+        camera: view,
+        extent,
+        samples: SAMPLES,
+        settings: Settings::default(),
+    });
+    let mut live = engine.view(view, extent);
+    let finished = std::cell::Cell::new(false);
+    let rendering = async {
+        let mut batches = 1;
+        while job.advance().await.expect("a batch").samples < SAMPLES {
+            batches += 1;
+            breathe().await;
+        }
+        finished.set(true);
+        batches
+    };
+    let viewing = async {
+        let mut during = 0;
+        while !finished.get() {
+            let frame = live.frame().await.expect("a frame");
+            during = frame.samples;
+            breathe().await;
+        }
+        during
+    };
+    let (batches, frames) = together(rendering, viewing).await;
+    // The final render grows its batches while they stay short, so even a
+    // fast adapter needs several, and the view gets a turn after each.
+    assert!(batches >= 4, "the final render ran {batches} batches");
+    assert!(
+        frames + 1 >= batches,
+        "the view drew {frames} frames during {batches} batches of the final render"
+    );
+    let image = live.image().await.expect("the view image");
+    assert!(image.pixels.iter().all(|pixel| pixel[3] == 1.0));
+}
+
+/// A view that adds one sample a frame ends with exactly the image a final
+/// render of as many samples draws, however the render split its batches.
+pub async fn a_view_accumulates_the_image_a_final_render_draws(engine: &Engine) {
+    const SAMPLES: u32 = 24;
+    let (version, view) = glossy_scene(engine);
+    let image = render(engine, &version, view, 32, SAMPLES, Settings::default()).await;
+    let mut live = engine.view(view, Extent::new(32, 32));
+    for _ in 0..SAMPLES {
+        live.frame().await.expect("a frame");
+    }
+    let seen = live.image().await.expect("the view image");
+    assert_eq!(largest_difference(&seen, &image), 0.0);
+}
+
+/// A view draws nothing while a side is zero and starts over when the size
+/// comes back.
+pub async fn a_view_recovers_from_a_zero_size(engine: &Engine) {
+    let (_, view) = glossy_scene(engine);
+    let extent = Extent::new(32, 32);
+    let mut live = engine.view(view, extent);
+    for _ in 0..3 {
+        live.frame().await.expect("a frame");
+    }
+    let before = live.image().await.expect("an image");
+
+    live.resize(Extent::new(0, 32));
+    let frame = live.frame().await.expect("a frame of nothing");
+    assert_eq!(frame.samples, 0);
+    assert!(
+        live.image()
+            .await
+            .expect("an empty image")
+            .pixels
+            .is_empty()
+    );
+
+    live.resize(extent);
+    assert_eq!(live.frame().await.expect("a frame").samples, 1);
+    for _ in 0..2 {
+        live.frame().await.expect("a frame");
+    }
+    let after = live.image().await.expect("an image");
+    assert_eq!(largest_difference(&before, &after), 0.0);
+}
+
+/// A view shows a commit on its next frame and starts accumulating again.
+pub async fn a_view_follows_the_latest_version(engine: &Engine) {
+    let mut edit = engine.scene().edit();
+    let mesh = edit.mesh(sphere(16, 32));
+    let ball = edit.material(matte([0.9, 0.9, 0.9]));
+    edit.instances(mesh, ball, &[Transform::IDENTITY]);
+    edit.environment(Environment::Uniform([1.0; 3]));
+    let first = edit.commit();
+    let mut live = engine.view(camera([0.0, 0.0, 4.0], [0.0; 3], 0.6), Extent::new(32, 32));
+    for _ in 0..4 {
+        live.frame().await.expect("a frame");
+    }
+    let bright = centre_mean(&live.image().await.expect("an image"), 0.3);
+
+    let second = repaint(engine, ball, [0.1, 0.1, 0.1]);
+    let frame = live.frame().await.expect("a frame");
+    assert_eq!((frame.version, frame.samples), (second.id(), 1));
+    assert!(second.id() > first.id());
+    for _ in 0..3 {
+        live.frame().await.expect("a frame");
+    }
+    let dark = centre_mean(&live.image().await.expect("an image"), 0.3);
+    assert_close(bright, [0.9; 3], 0.05, "before the commit");
+    assert_close(dark, [0.1; 3], 0.05, "after the commit");
+}
+
+/// A version is told apart by the commit it is, not by its number: a version
+/// of another scene renders as itself while a view holds the engine's own
+/// version of the same number.
+pub async fn a_version_of_another_scene_renders_as_itself(engine: &Engine) {
+    let build = |scene: &opale::Scene, color: Vec3| {
+        let mut edit = scene.edit();
+        let mesh = edit.mesh(sphere(16, 32));
+        let paint = edit.material(matte(color));
+        edit.instances(mesh, paint, &[Transform::IDENTITY]);
+        edit.environment(Environment::Uniform([1.0; 3]));
+        edit.commit()
+    };
+    let (red, blue) = ([0.8, 0.1, 0.1], [0.1, 0.1, 0.8]);
+    let own = build(engine.scene(), red);
+    let other = build(&opale::Scene::new(), blue);
+    assert_eq!(own.id(), other.id());
+    assert!(own != other);
+
+    let view = camera([0.0, 0.0, 4.0], [0.0; 3], 0.6);
+    let mut live = engine.view(view, Extent::new(32, 32));
+    live.frame()
+        .await
+        .expect("a frame of the engine's own scene");
+    let image = render(engine, &other, view, 32, 64, Settings::default()).await;
+    assert_close(centre_mean(&image, 0.3), blue, 0.05, "the other scene");
+    let shown = live.image().await.expect("the view image");
+    assert!(
+        centre_mean(&shown, 0.3)[0] > 0.5,
+        "the view shows its own scene"
+    );
+}
+
+/// Once the device is gone, every render and view says so with an error. It
+/// neither panics nor reports samples it did not draw.
+pub async fn a_lost_device_is_an_error(engine: &Engine) {
+    let (version, view) = glossy_scene(engine);
+    let extent = Extent::new(48, 48);
+    let desc = RenderDesc {
+        version,
+        camera: view,
+        extent,
+        // More than the first batches draw, so the render is still running.
+        samples: 100_000,
+        settings: Settings::default(),
+    };
+    let mut job = engine.render(desc.clone());
+    job.advance().await.expect("a batch before the loss");
+    let mut live = engine.view(view, extent);
+    live.frame().await.expect("a frame before the loss");
+
+    engine.device().destroy();
+    let lost = |error: Error| {
+        assert!(matches!(error, Error::Device(_)), "{error:?}");
+    };
+    // The loss may surface one batch late, never later.
+    if let Ok(progress) = job.advance().await {
+        assert!(progress.samples < 100_000);
+    }
+    lost(job.advance().await.expect_err("a batch on a lost device"));
+    lost(
+        job.preview()
+            .await
+            .expect_err("an image from a lost device"),
+    );
+    lost(live.frame().await.expect_err("a frame on a lost device"));
+    lost(
+        engine
+            .render(desc)
+            .finish()
+            .await
+            .expect_err("a new render on a lost device"),
+    );
+}
+
+/// Requests beyond the baseline limits are errors, not panics.
+pub async fn requests_beyond_the_limits_are_errors(engine: &Engine) {
+    let version = engine.scene().latest();
+    let view = camera([0.0, 0.0, 4.0], [0.0; 3], 0.6);
+    let desc = |extent, max_bounces| RenderDesc {
+        version: version.clone(),
+        camera: view,
+        extent,
+        samples: 1,
+        settings: Settings {
+            max_bounces,
+            ..Settings::default()
+        },
+    };
+    let too_large = engine
+        .render(desc(Extent::new(4096, 4096), 4))
+        .finish()
+        .await;
+    assert!(matches!(too_large, Err(Error::Limit(_))), "{too_large:?}");
+    let too_deep = engine.render(desc(Extent::new(8, 8), 65)).finish().await;
+    assert!(matches!(too_deep, Err(Error::Limit(_))), "{too_deep:?}");
+    let nothing = engine.render(desc(Extent::new(0, 8), 4)).finish().await;
+    assert_eq!(nothing.expect("an empty image").pixels.len(), 0);
+    let black = engine.render(desc(Extent::new(8, 8), 4)).finish().await;
+    assert!(
+        black
+            .expect("an empty scene renders")
+            .pixels
+            .iter()
+            .all(|p| *p == [0.0, 0.0, 0.0, 1.0])
+    );
+}
+
+// ------------------------------------------------------- reference scenes
+
+/// The side of the reference images in pixels.
+pub const REFERENCE_SIDE: u32 = 64;
+/// Samples per pixel of the committed reference images.
+pub const REFERENCE_SAMPLES: u32 = 16384;
+/// The seed of the committed reference images.
+pub const REFERENCE_SEED: u32 = 20_261_201;
+/// Samples per pixel a test renders to compare with the reference.
+pub const TEST_SAMPLES: u32 = 1024;
+/// The seed of the test renders, so that they share no sample with the
+/// reference images.
+pub const TEST_SEED: u32 = 1;
+/// The largest mean FLIP error between a test render and its reference image.
+pub const FLIP_TOLERANCE: f32 = 0.05;
+/// The scenes with a committed reference image.
+pub const REFERENCE_SCENES: [&str; 3] = ["box", "materials", "instances"];
+
+/// A closed room with coloured walls, a ceiling light, a block and a sphere.
+fn closed_box(engine: &Engine) -> (Version, Camera) {
+    let mut edit = engine.scene().edit();
+    let room = edit.mesh(cuboid([-1.0, 0.0, -1.0], [1.0, 2.0, 1.0]));
+    let white = edit.material(matte([0.73, 0.73, 0.73]));
+    edit.instances(room, white, &[Transform::IDENTITY]);
+    let wall = edit.mesh(quad([0.0, 0.0, 1.0], [0.0, 0.0, -2.0], [0.0, 2.0, 0.0]));
+    let red = edit.material(matte([0.63, 0.065, 0.05]));
+    let green = edit.material(matte([0.14, 0.45, 0.091]));
+    edit.instances(wall, red, &[Transform::translation([-0.999, 0.0, 0.0])]);
+    edit.instances(wall, green, &[Transform::translation([0.999, 0.0, 0.0])]);
+    let block = edit.mesh(cuboid([-0.25, 0.0, -0.25], [0.25, 1.0, 0.25]));
+    let lacquer = edit.material(OpenPbr {
+        base_color: [0.2, 0.3, 0.7],
+        specular_roughness: 0.2,
+        ..OpenPbr::default()
+    });
+    let turned = Transform::rotation(UP, 0.4).then(Transform::translation([-0.4, 0.0, -0.45]));
+    edit.instances(block, lacquer, &[turned]);
+    let ball = edit.mesh(sphere(24, 48));
+    let steel = edit.material(OpenPbr {
+        base_color: [0.8, 0.8, 0.85],
+        base_metalness: 1.0,
+        specular_roughness: 0.15,
+        ..OpenPbr::default()
+    });
+    let placed = Transform::scaling([0.3; 3]).then(Transform::translation([0.4, 0.3, 0.05]));
+    edit.instances(ball, steel, &[placed]);
+    edit.light(Light::area(
+        [-0.3, 1.998, -0.75],
+        [0.6, 0.0, 0.0],
+        [0.0, 0.0, 0.6],
+        [18.0, 14.0, 9.0],
+    ));
+    (
+        edit.commit(),
+        camera([0.0, 1.0, 0.97], [0.0, 1.0, -1.0], 1.4),
+    )
+}
+
+/// A sky that is brighter towards the top, with a warm patch for a sun.
+fn sky() -> Environment {
+    let (width, height) = (32u32, 16u32);
+    let mut pixels = Vec::new();
+    for row in 0..height {
+        for column in 0..width {
+            let up = 1.0 - (row as f32 + 0.5) / height as f32;
+            let mut pixel = [0.15 + 0.3 * up, 0.18 + 0.36 * up, 0.21 + 0.54 * up];
+            if (3..5).contains(&row) && (20..22).contains(&column) {
+                pixel = [30.0, 26.0, 20.0];
+            }
+            pixels.push(pixel);
+        }
+    }
+    Environment::image(width, height, pixels).expect("a valid sky")
+}
+
+/// Nine spheres over a floor: rows of dielectrics, mixes and metals, columns
+/// of roughness, under a sky image and an area light.
+fn material_grid(engine: &Engine) -> (Version, Camera) {
+    let mut edit = engine.scene().edit();
+    let floor = edit.mesh(quad(
+        [-10.0, 0.0, 10.0],
+        [20.0, 0.0, 0.0],
+        [0.0, 0.0, -20.0],
+    ));
+    let ground = edit.material(OpenPbr {
+        base_color: [0.5, 0.5, 0.5],
+        specular_roughness: 0.6,
+        ..OpenPbr::default()
+    });
+    edit.instances(floor, ground, &[Transform::IDENTITY]);
+    let ball = edit.mesh(sphere(24, 48));
+    let colors = [[0.8, 0.25, 0.2], [0.25, 0.6, 0.3], [0.95, 0.75, 0.35]];
+    for (row, color) in colors.into_iter().enumerate() {
+        for (column, roughness) in [0.05, 0.3, 0.7].into_iter().enumerate() {
+            let paint = edit.material(OpenPbr {
+                base_color: color,
+                base_metalness: row as f32 * 0.5,
+                specular_roughness: roughness,
+                specular_ior: 1.5 + 0.3 * column as f32,
+                ..OpenPbr::default()
+            });
+            let position = [(column as f32 - 1.0) * 1.1, 0.5, (row as f32 - 1.0) * 1.1];
+            let placed = Transform::scaling([0.5; 3]).then(Transform::translation(position));
+            edit.instances(ball, paint, &[placed]);
+        }
+    }
+    edit.light(Light::area(
+        // Above and to the left, facing down towards the spheres.
+        [-3.0, 2.5, 0.75],
+        [0.0, 0.0, -1.5],
+        [1.0, 1.0, 0.0],
+        [10.0, 9.0, 8.0],
+    ));
+    edit.environment(sky());
+    (
+        edit.commit(),
+        camera([0.0, 3.2, 4.2], [0.0, 0.3, 0.0], 0.75),
+    )
+}
+
+/// 144 turned blocks and 36 spheres that each come from one mesh.
+fn instance_field(engine: &Engine) -> (Version, Camera) {
+    let mut edit = engine.scene().edit();
+    let floor = edit.mesh(quad(
+        [-20.0, 0.0, 20.0],
+        [40.0, 0.0, 0.0],
+        [0.0, 0.0, -40.0],
+    ));
+    let ground = edit.material(matte([0.6, 0.6, 0.6]));
+    edit.instances(floor, ground, &[Transform::IDENTITY]);
+    let block = edit.mesh(cuboid([-0.5, 0.0, -0.5], [0.5, 1.0, 0.5]));
+    let clay = edit.material(OpenPbr {
+        base_color: [0.75, 0.45, 0.3],
+        specular_roughness: 0.5,
+        ..OpenPbr::default()
+    });
+    let mut blocks = Vec::new();
+    for index in 0..144u32 {
+        let (column, row) = ((index % 12) as f32, (index / 12) as f32);
+        let height = 0.3 + 0.7 * ((index * 37 % 11) as f32 / 10.0);
+        blocks.push(
+            Transform::scaling([0.3, height, 0.3])
+                .then(Transform::rotation(UP, index as f32 * 0.37))
+                .then(Transform::translation([
+                    (column - 5.5) * 0.6,
+                    0.0,
+                    (row - 5.5) * 0.6,
+                ])),
+        );
+    }
+    edit.instances(block, clay, &blocks);
+    let ball = edit.mesh(sphere(16, 32));
+    let chrome = edit.material(OpenPbr {
+        base_color: [0.9, 0.9, 0.9],
+        base_metalness: 1.0,
+        specular_roughness: 0.1,
+        ..OpenPbr::default()
+    });
+    let mut balls = Vec::new();
+    for index in 0..36u32 {
+        let (column, row) = ((index % 6) as f32, (index / 6) as f32);
+        balls.push(Transform::scaling([0.12; 3]).then(Transform::translation([
+            (column - 2.5) * 1.2,
+            1.3,
+            (row - 2.5) * 1.2,
+        ])));
+    }
+    edit.instances(ball, chrome, &balls);
+    edit.light(Light::area(
+        [-2.0, 5.0, -2.0],
+        [4.0, 0.0, 0.0],
+        [0.0, 0.0, 4.0],
+        [5.0, 5.0, 4.5],
+    ));
+    edit.environment(Environment::Uniform([0.35, 0.4, 0.5]));
+    (
+        edit.commit(),
+        camera([4.5, 4.0, 6.0], [0.0, 0.3, 0.0], 0.75),
+    )
+}
+
+/// Builds one of [`REFERENCE_SCENES`] in the scene of `engine`, which must
+/// still be empty, and returns the version and the camera to render it with.
+pub fn reference_scene(engine: &Engine, name: &str) -> (Version, Camera) {
+    assert_eq!(
+        engine.scene().latest().id(),
+        0,
+        "a reference scene needs an engine of its own"
+    );
+    match name {
+        "box" => closed_box(engine),
+        "materials" => material_grid(engine),
+        "instances" => instance_field(engine),
+        other => panic!("no reference scene is called {other}"),
+    }
+}
+
+/// Renders a scene [`reference_scene`] built.
+pub async fn render_reference(
+    engine: &Engine,
+    scene: &(Version, Camera),
+    samples: u32,
+    settings: Settings,
+) -> Image {
+    render(engine, &scene.0, scene.1, REFERENCE_SIDE, samples, settings).await
+}

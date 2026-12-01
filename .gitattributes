@@ -1,0 +1,2 @@
+# Reference images are binary after a short text header.
+*.pfm binary
