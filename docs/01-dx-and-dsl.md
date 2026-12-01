@@ -67,7 +67,7 @@ let image = job.finish().await?; // 남은 샘플을 그린 선형 HDR 이미지
 
 [OpenPBR Surface](https://academysoftwarefoundation.github.io/OpenPBR/) v1.1.2의 반투명 기본층(translucent base)을 두 번에 나눠 넣습니다. 필드 이름, 기본값, 식은 사양과 그 기준 구현(`reference/open_pbr_surface.mtlx`)을 2026-12-01에 읽고 옮긴 것입니다. 구현하기 전에 적은 계약이고, 사용자가 승인한 것은 "투과를 효율보다 앞에 둔다"까지라서 아래 내용은 제안입니다.
 
-**1차: 경계면과 흡수.** `OpenPbr`에 세 필드를 더합니다.
+**1차: 경계면과 흡수.** `OpenPbr`에 세 필드를 더합니다. 2026-12-01에 구현했고, 확인한 값은 [구현 계획](05-implementation-plan.md)의 "투과 1차"에 있습니다.
 
 | 필드 | 기본값 | 뜻 |
 |---|---|---|
