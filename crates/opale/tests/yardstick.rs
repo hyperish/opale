@@ -16,8 +16,11 @@
 //! table gives the median and the range.
 //!
 //! ```sh
-//! cargo test -p opale --release --test yardstick -- --ignored --nocapture
+//! cargo test -p opale --release --test yardstick -- --ignored --nocapture --test-threads=1
 //! ```
+//!
+//! One thread, so that the two measurements do not run at once and slow each
+//! other.
 //!
 //! - `OPALE_YARDSTICK_SIZE=WIDTHxHEIGHT` sets the image size (640x360).
 //! - `OPALE_YARDSTICK_SAMPLES` sets the largest sample count under test (1024).
