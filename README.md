@@ -1,6 +1,8 @@
 # hyperish/opale
 
-하이퍼리쉬(Hyperish) 프레임워크 패밀리의 **고성능 크로스플랫폼 그래픽 프레임워크** 레포입니다.
+하이퍼리쉬(Hyperish) 프레임워크 패밀리의 **GPU 연산 기반 렌더링 엔진** 레포입니다. C4D급 렌더링과 실시간 동시성을 함께 챙기는 라이브러리를 목표로 하며, 어댑터는 Vulkan, D3D, Metal, WebGPU 네 가지를 지원 목표로 합니다.
+
+아직 렌더러는 없습니다. 현재 크레이트는 스캐폴드의 설정 타입만 제공하며, 이 타입들은 [사용 API](docs/01-dx-and-dsl.md)의 엔진 API로 교체됩니다.
 
 ```rust
 use opale::prelude::*;
@@ -12,16 +14,14 @@ let viewport = ViewportDesc::new(1920, 1080)
 
 상위 범용 명세와 문서 상태 규칙(`확정` / `제안` / `미정`)은 [`hyperish/docs`](https://github.com/hyperish/docs)를 따릅니다.
 
-앱이나 에디터가 제공하는 렌더 타깃에 3D 장면을 그리는 라이브러리입니다. 현재 크레이트는 위 예시의 색·크기·백엔드·뷰포트 설정을 제공합니다. 첫 렌더러의 범위와 완료 기준은 아래 문서에 있습니다.
-
 | 문서 | 내용 |
 |---|---|
-| [제품 범위](docs/00-overview.md) | 사용자, 첫 장면, 다른 레포와의 경계 |
-| [사용 API](docs/01-dx-and-dsl.md) | 현재 설정 API와 프레임 호출 순서 |
-| [아키텍처](docs/02-architecture.md) | 리소스 소유권, GPU 의존성과 CPU 경로 |
-| [호스트 어댑터](docs/03-adapters-and-pipeline.md) | 네이티브 합성, 웹 캔버스, 입력 |
-| [결정 기록](docs/04-open-questions.md) | 제품 범위와 선정 근거 |
-| [구현 계획](docs/05-implementation-plan.md) | 구현 상태, 단계별 인수 기준 |
+| [제품 범위](docs/00-overview.md) | C4D급 렌더링과 실시간 동시성의 기준, 다른 주체와의 경계 |
+| [사용 API](docs/01-dx-and-dsl.md) | 엔진·장면 편집·실시간 뷰·최종 렌더의 호출 순서 |
+| [아키텍처](docs/02-architecture.md) | 계층, WebGPU 기준 경로, wavefront 경로 추적, 동시성 |
+| [어댑터](docs/03-adapters-and-pipeline.md) | 네 어댑터의 계약과 구현 방식, 호스트 연결 |
+| [결정 기록](docs/04-open-questions.md) | 열린 결정과 범위 변경 이력 |
+| [구현 계획](docs/05-implementation-plan.md) | 구현 상태, 단계별 완료 기준 |
 
 ## 라이선스
 
