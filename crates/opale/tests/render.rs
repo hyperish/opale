@@ -42,6 +42,18 @@ on_this_adapter!(
     requests_beyond_the_limits_are_errors,
 );
 
+#[test]
+#[ignore = "builds a scene of 2.8 million triangles; run it with --ignored"]
+fn the_largest_scene_fits_one_binding() {
+    let started = Instant::now();
+    pollster::block_on(checks::the_largest_scene_fits_one_binding(&engine()));
+    println!(
+        "the largest scene: {} triangles in {:.1?}",
+        checks::MOST_TRIANGLES,
+        started.elapsed()
+    );
+}
+
 // The checks below use threads, so they run on the native adapters only. The
 // browser runs the interleaved variants above.
 

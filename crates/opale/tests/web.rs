@@ -109,6 +109,19 @@ async fn browser_gpu() -> String {
 const IMAGE_SINK: Option<&str> = option_env!("OPALE_IMAGE_SINK");
 const IMAGE_ROLE: Option<&str> = option_env!("OPALE_IMAGE_ROLE");
 
+#[wasm_bindgen_test]
+#[ignore = "builds a scene of 2.8 million triangles; run it with --ignored"]
+async fn the_largest_scene_fits_one_binding() {
+    let engine = engine().await;
+    let started = js_sys::Date::now();
+    checks::the_largest_scene_fits_one_binding(&engine).await;
+    console_log!(
+        "the largest scene: {} triangles in {:.0} ms",
+        checks::MOST_TRIANGLES,
+        js_sys::Date::now() - started
+    );
+}
+
 /// The FLIP metric does not run in the browser, so the images go to
 /// `tests/browser/run.py`, which compares them afterwards. The same test
 /// renders the reference images when the script asks for them.
