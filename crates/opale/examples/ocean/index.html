@@ -23,13 +23,15 @@
 <body>
 <main>
   <h1>opale · 바다 시뮬레이션</h1>
-  <p>풍속이 정하는 파랑 스펙트럼으로 수면을 시뮬레이션하고, 매 순간을 경로 추적으로 그립니다. 화면을 끌면 둘러봅니다. 시간 속도를 0으로 두면 같은 순간에 샘플이 쌓여 잡음이 사라집니다. 엔진에 디노이저가 아직 없어서, 움직이는 동안의 잡음은 "프레임 섞기"로 앞 프레임과 섞어 줄입니다(0이면 엔진이 그린 그대로).</p>
+  <p>풍속이 정하는 파랑 스펙트럼으로 수면을 시뮬레이션하고, 대기 산란 모델로 만든 하늘 아래에서 매 순간을 경로 추적으로 그립니다. 화면을 끌면 둘러봅니다. 시간 속도를 0으로 두면 같은 순간에 샘플이 쌓여 잡음이 사라집니다. 엔진이 아직 못 하는 두 가지는 예제가 엔진의 이미지 뒤에 더합니다. "프레임 섞기"는 디노이저 대신 앞 프레임과 섞는 것이고(0이면 끔), "원경의 대기"는 카메라와 먼 수면 사이의 공기입니다(끄면 엔진이 그린 그대로).</p>
   <canvas id="view" width="640" height="360"></canvas>
   <form onsubmit="return false">
     <label>풍속 <output id="windValue"></output>
       <input id="wind" type="range" min="3" max="14" step="0.5" value="8"></label>
     <label>태양 높이 <output id="sunValue"></output>
-      <input id="sun" type="range" min="3" max="70" step="1" value="18"></label>
+      <input id="sun" type="range" min="3" max="70" step="1" value="35"></label>
+    <label>태양 방위 <output id="azimuthValue"></output>
+      <input id="azimuth" type="range" min="0" max="180" step="1" value="110"></label>
     <label>프레임당 샘플 <output id="samplesValue"></output>
       <input id="samples" type="range" min="1" max="16" step="1" value="2"></label>
     <label>시간 속도 <output id="speedValue"></output>
@@ -44,12 +46,13 @@
         <option value="960x540">960×540</option>
         <option value="1280x720">1280×720</option>
       </select></label>
-    <label>수면 격자 (다시 불러옴)
+    <label>수면 정밀도 (다시 불러옴)
       <select id="grid">
-        <option value="64">64 × 64</option>
-        <option value="128" selected>128 × 128</option>
-        <option value="256">256 × 256</option>
+        <option value="0">낮음</option>
+        <option value="1" selected>보통</option>
+        <option value="2">높음</option>
       </select></label>
+    <label>원경의 대기 <input id="air" type="checkbox" checked></label>
   </form>
   <div id="status">엔진을 여는 중…</div>
 </main>
@@ -61,11 +64,11 @@ const canvas = $("view");
 const context = canvas.getContext("2d");
 const status = $("status");
 const query = new URLSearchParams(location.search);
-for (const id of ["grid", "size", "wind", "sun", "samples", "speed", "blend"]) {
+for (const id of ["grid", "size", "wind", "sun", "azimuth", "samples", "speed", "blend"]) {
   if (query.has(id)) $(id).value = query.get(id);
 }
 
-const units = { wind: " m/s", sun: "°", samples: "", speed: "×", blend: "" };
+const units = { wind: " m/s", sun: "°", azimuth: "°", samples: "", speed: "×", blend: "" };
 for (const [id, unit] of Object.entries(units)) {
   const show = () => { $(id + "Value").textContent = $(id).value + unit; };
   $(id).addEventListener("input", show);
@@ -86,7 +89,7 @@ canvas.addEventListener("pointermove", (event) => {
   if (!dragging) return;
   const scale = 0.9 / canvas.clientHeight;
   yaw -= (event.clientX - dragging.x) * scale;
-  pitch = Math.max(-1.2, Math.min(0.6, pitch + (event.clientY - dragging.y) * scale));
+  pitch = Math.max(-0.6, Math.min(0.4, pitch + (event.clientY - dragging.y) * scale));
   dragging = { x: event.clientX, y: event.clientY };
 });
 canvas.addEventListener("pointerup", () => { dragging = null; });
@@ -112,8 +115,8 @@ async function run() {
       canvas.width = width;
       canvas.height = height;
     }
-    configure(width, height, Number($("wind").value), Number($("sun").value), yaw, pitch);
-    const pixels = await frame(seconds, Number($("samples").value), Number($("blend").value));
+    configure(width, height, Number($("wind").value), Number($("sun").value), Number($("azimuth").value), yaw, pitch);
+    const pixels = await frame(seconds, Number($("samples").value), Number($("blend").value), $("air").checked);
     context.putImageData(new ImageData(pixels, width, height), 0, 0);
     const now = performance.now();
     const took = now - last;
