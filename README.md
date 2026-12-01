@@ -30,7 +30,7 @@ let job = engine.render(opale::RenderDesc {
 let image = job.finish().await?;
 ```
 
-테스트는 네이티브 어댑터에서 `cargo test`, 브라우저의 WebGPU에서 `python3 crates/opale/tests/browser/run.py`로 돌립니다. 기준 이미지와 허용치의 근거는 [`crates/opale/tests/references`](crates/opale/tests/references/README.md)에 있습니다.
+테스트는 네이티브 어댑터에서 `cargo test`, 브라우저의 WebGPU에서 `python3 crates/opale/tests/browser/run.py`로 돌립니다. CI는 같은 테스트를 Linux와 Windows(x86-64, arm64), macOS, iOS 시뮬레이터, Android 에뮬레이터, 헤드리스 Chrome에서 돌립니다. 실제 GPU와 실제 모바일 기기에서 확인하지 못한 범위는 [구현 계획](docs/05-implementation-plan.md)에 있습니다. 기준 이미지와 허용치의 근거는 [`crates/opale/tests/references`](crates/opale/tests/references/README.md)에 있습니다.
 
 상위 범용 명세와 문서 상태 규칙(`확정` / `제안` / `미정`)은 [`hyperish/docs`](https://github.com/hyperish/docs)를 따릅니다.
 
