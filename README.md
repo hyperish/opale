@@ -2,16 +2,35 @@
 
 하이퍼리쉬(Hyperish) 프레임워크 패밀리의 **GPU 연산 기반 렌더링 엔진** 레포입니다. C4D급 렌더링과 실시간 동시성을 함께 챙기는 라이브러리를 목표로 하며, 어댑터는 Vulkan, D3D, Metal, WebGPU 네 가지를 지원 목표로 합니다.
 
-아직 렌더러는 없습니다. 현재 크레이트는 네 어댑터 중 하나를 WebGPU 기본 한도로 열고, 경로 추적 커널과 같은 종류의 연산 커널이 그 어댑터에서 맞게 도는지 확인합니다.
+1단계가 구현되어 있습니다. 네 어댑터 중 하나를 WebGPU 기본 한도로 열고, 버전 단위로 편집한 장면을 wavefront 경로 추적기로 그립니다. 최종 렌더는 받은 버전을 끝까지 그리고, 실시간 뷰는 최신 버전을 따라가며 같은 경로 추적기를 프레임 사이에 누적합니다.
 
 ```rust
 let engine = opale::Engine::new(opale::AdapterRequest::default()).await?;
-println!("{} on {}", engine.adapter().adapter, engine.adapter().name);
 
-// 트리 순회, 저장 버퍼, atomic 큐를 쓰는 커널을 돌려 CPU 결과와 비교합니다.
-let probe = engine.probe(1 << 16).await?;
-println!("{} node visits in {} ms", probe.visits, probe.run_ms);
+// 장면은 어느 스레드에서든 편집하고, 커밋하면 새 버전이 됩니다.
+let mut edit = engine.scene().edit();
+let mesh = edit.mesh(opale::Mesh::new(positions, indices)?);
+let paint = edit.material(opale::OpenPbr::default());
+edit.instances(mesh, paint, &[opale::Transform::IDENTITY]);
+edit.environment(opale::Environment::Uniform([1.0; 3]));
+let version = edit.commit();
+
+// 실시간 뷰는 프레임마다 최신 버전의 샘플을 하나 더합니다.
+let mut view = engine.view(camera, extent);
+view.frame().await?;
+
+// 최종 렌더는 기다리는 동안 진행하고, 선형 HDR 이미지를 돌려줍니다.
+let job = engine.render(opale::RenderDesc {
+    version,
+    camera,
+    extent,
+    samples: 4096,
+    settings: opale::Settings::default(),
+});
+let image = job.finish().await?;
 ```
+
+테스트는 네이티브 어댑터에서 `cargo test`, 브라우저의 WebGPU에서 `python3 crates/opale/tests/browser/run.py`로 돌립니다. 기준 이미지와 허용치의 근거는 [`crates/opale/tests/references`](crates/opale/tests/references/README.md)에 있습니다.
 
 상위 범용 명세와 문서 상태 규칙(`확정` / `제안` / `미정`)은 [`hyperish/docs`](https://github.com/hyperish/docs)를 따릅니다.
 
