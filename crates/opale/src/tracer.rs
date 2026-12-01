@@ -32,10 +32,11 @@ const NORMALS: u32 = 9;
 const INSTANCES: u32 = 10;
 const MATERIALS: u32 = 11;
 const LIGHTS: u32 = 12;
+const DISPATCH: u32 = 13;
 
 /// The kernels in the order a batch runs them, with the bindings each one
 /// uses. No kernel has more than eight storage buffers.
-const KERNELS: [(&str, &[u32]); 5] = [
+const KERNELS: [(&str, &[u32]); 6] = [
     ("generate", &[FRAME, PATHS, QUEUES]),
     (
         "intersect",
@@ -56,12 +57,14 @@ const KERNELS: [(&str, &[u32]); 5] = [
         ],
     ),
     ("resolve", &[FRAME, PATHS, ACCUM]),
+    ("plan", &[SEGMENT, QUEUES, DISPATCH]),
 ];
 const GENERATE: usize = 0;
 const INTERSECT: usize = 1;
 const SHADE: usize = 2;
 const SHADOW: usize = 3;
 const RESOLVE: usize = 4;
+const PLAN: usize = 5;
 
 #[derive(Debug)]
 struct Kernel {
@@ -72,7 +75,7 @@ struct Kernel {
 /// The compiled kernels of one engine.
 #[derive(Debug)]
 pub(crate) struct Tracer {
-    kernels: [Kernel; 5],
+    kernels: [Kernel; 6],
 }
 
 impl Tracer {
@@ -90,7 +93,7 @@ impl Tracer {
                     ty: wgpu::BindingType::Buffer {
                         ty: match binding {
                             FRAME | SEGMENT | SCENE => wgpu::BufferBindingType::Uniform,
-                            PATHS | QUEUES | ACCUM => {
+                            PATHS | QUEUES | ACCUM | DISPATCH => {
                                 wgpu::BufferBindingType::Storage { read_only: false }
                             }
                             _ => wgpu::BufferBindingType::Storage { read_only: true },
@@ -170,8 +173,10 @@ pub(crate) struct Target {
     pub accum: wgpu::Buffer,
     /// Whether the accumulation still holds samples to forget.
     stale: bool,
+    /// The workgroup counts `plan` writes for the dispatches of a segment.
+    dispatch: wgpu::Buffer,
     /// The scene the bind groups were made for.
-    bound: Option<(Arc<Resident>, [wgpu::BindGroup; 5])>,
+    bound: Option<(Arc<Resident>, [wgpu::BindGroup; 6])>,
 }
 
 impl Target {
@@ -251,6 +256,11 @@ impl Target {
                     | wgpu::BufferUsages::COPY_SRC
                     | wgpu::BufferUsages::COPY_DST,
             ),
+            dispatch: buffer(
+                "opale dispatch",
+                16,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+            ),
             stale: true,
             bound: None,
         })
@@ -321,30 +331,41 @@ impl Target {
         if std::mem::take(&mut self.stale) {
             encoder.clear_buffer(&self.accum, 0, None);
         }
-        let run = |pass: &mut wgpu::ComputePass<'_>, kernel: usize, offsets: &[u32]| {
+        let select = |pass: &mut wgpu::ComputePass<'_>, kernel: usize, offsets: &[u32]| {
             pass.set_pipeline(&tracer.kernels[kernel].pipeline);
             pass.set_bind_group(0, &groups[kernel], offsets);
-            pass.dispatch_workgroups(workgroups, 1, 1);
         };
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-            run(&mut pass, GENERATE, &[]);
+            select(&mut pass, GENERATE, &[]);
+            pass.dispatch_workgroups(workgroups, 1, 1);
         }
         for bounce in 0..=self.settings.max_bounces {
             // The queue this segment fills starts empty.
             let next = u64::from(1 - bounce % 2);
             encoder.clear_buffer(&self.queues, next * 4, Some(4));
             let offset = [bounce * SEGMENT_STRIDE as u32];
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                select(&mut pass, PLAN, &offset);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            // Only as many workgroups as the paths that reached this segment.
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-            run(&mut pass, INTERSECT, &offset);
-            run(&mut pass, SHADE, &offset);
-            if bounce < self.settings.max_bounces {
-                run(&mut pass, SHADOW, &offset);
+            let kernels = if bounce < self.settings.max_bounces {
+                &[INTERSECT, SHADE, SHADOW][..]
+            } else {
+                &[INTERSECT, SHADE][..]
+            };
+            for &kernel in kernels {
+                select(&mut pass, kernel, &offset);
+                pass.dispatch_workgroups_indirect(&self.dispatch, 0);
             }
         }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-            run(&mut pass, RESOLVE, &[]);
+            select(&mut pass, RESOLVE, &[]);
+            pass.dispatch_workgroups(workgroups, 1, 1);
         }
         engine.queue().submit([encoder.finish()]);
     }
@@ -354,7 +375,7 @@ impl Target {
         device: &wgpu::Device,
         tracer: &Tracer,
         scene: &Resident,
-    ) -> [wgpu::BindGroup; 5] {
+    ) -> [wgpu::BindGroup; 6] {
         let buffer = |binding: u32| match binding {
             FRAME => &self.frame,
             SEGMENT => &self.segments,
@@ -368,6 +389,7 @@ impl Target {
             NORMALS => &scene.geometry.normals,
             INSTANCES => &scene.instances,
             MATERIALS => &scene.materials,
+            DISPATCH => &self.dispatch,
             _ => &scene.lights,
         };
         let mut index = 0;

@@ -1,9 +1,11 @@
 // The wavefront path tracing kernels.
 //
-// A batch runs `generate` once, then for each path segment `intersect`,
-// `shade` and `shadow`, and `resolve` at the end. `shade` hands the paths that
-// continue to the next segment through a queue. Every kernel stays inside the
-// WebGPU default limits: at most eight storage buffers each.
+// A batch runs `generate` once, then for each path segment `plan`,
+// `intersect`, `shade` and `shadow`, and `resolve` at the end. `shade` hands
+// the paths that continue to the next segment through a queue, and `plan`
+// sizes the dispatches of a segment to the paths that reached it. Every
+// kernel stays inside the WebGPU default limits: at most eight storage
+// buffers each.
 //
 // Atomics only ever take constants. Chrome on Apple Metal passed a wrong value
 // when a loop-carried variable went straight into an atomic built-in
@@ -13,6 +15,11 @@ const PI: f32 = 3.14159265358979;
 const INF: f32 = 3.0e38;
 const NONE: u32 = 0xffffffffu;
 const GROUP: u32 = 64u;
+
+// A path is always followed through this many scatterings. After that it ends
+// by chance in proportion to how little light it still carries, and the ones
+// that go on carry more to make up for it, so no light is lost on average.
+const ROULETTE_AFTER: u32 = 3u;
 
 const SAMPLING_MIS: u32 = 0u;
 const SAMPLING_LIGHT: u32 = 1u;
@@ -134,6 +141,8 @@ struct Material {
 @group(0) @binding(10) var<storage, read> instances: array<Instance>;
 @group(0) @binding(11) var<storage, read> materials: array<Material>;
 @group(0) @binding(12) var<storage, read> lights: array<f32>;
+// The workgroup counts of the dispatches of one segment. Only `plan` binds it.
+@group(0) @binding(13) var<storage, read_write> dispatch: array<u32, 4>;
 
 // ---------------------------------------------------------------- random
 
@@ -710,6 +719,14 @@ fn generate(@builtin(global_invocation_id) id: vec3<u32>) {
     queues.items[slot] = slot;
 }
 
+@compute @workgroup_size(1)
+fn plan() {
+    let count = atomicLoad(&queues.counts[segment.bounce & 1u]);
+    dispatch[0] = (count + GROUP - 1u) / GROUP;
+    dispatch[1] = 1u;
+    dispatch[2] = 1u;
+}
+
 @compute @workgroup_size(64)
 fn intersect(@builtin(global_invocation_id) id: vec3<u32>) {
     let current = segment.bounce & 1u;
@@ -835,9 +852,16 @@ fn shade(@builtin(global_invocation_id) id: vec3<u32>) {
         let world = tangent * wi.x + bitangent * wi.y + shading * wi.z;
         if wi.z > 0.0 && dot(world, geometric) > 0.0 {
             let bsdf = evaluate(material, wo, wi);
-            let throughput = path.throughput * bsdf.f * (wi.z / max(bsdf.pdf, 1.0e-30));
-            if bsdf.pdf > 0.0 && finite(throughput)
-                && max(throughput.r, max(throughput.g, throughput.b)) > 0.0 {
+            var throughput = path.throughput * bsdf.f * (wi.z / max(bsdf.pdf, 1.0e-30));
+            var carried = max(throughput.r, max(throughput.g, throughput.b));
+            if bsdf.pdf > 0.0 && finite(throughput) && path.bounce >= ROULETTE_AFTER && carried < 1.0 {
+                if rand(&rng) < carried {
+                    throughput /= carried;
+                } else {
+                    carried = 0.0;
+                }
+            }
+            if bsdf.pdf > 0.0 && finite(throughput) && carried > 0.0 {
                 path.throughput = throughput;
                 path.pdf = bsdf.pdf;
                 path.origin = above;

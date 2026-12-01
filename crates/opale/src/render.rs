@@ -33,7 +33,10 @@ pub enum Sampling {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     /// How many times a path may scatter. Light that needs more bounces is
-    /// lost, which darkens the image.
+    /// lost, which darkens the image; the default of 8 trades that for speed.
+    /// With [`Settings::MAX_BOUNCES`] the loss is below what an image can
+    /// show, and paths that carry little light end early by chance instead,
+    /// which loses nothing on average.
     pub max_bounces: u32,
     /// Selects the random sequence. The same seed gives the same image on
     /// the same adapter.
@@ -43,7 +46,9 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// The most bounces a render may ask for.
+    /// The most bounces a render may ask for. Renders that are compared with
+    /// reference images or closed-form answers use it, so that the path
+    /// length limit takes no part in the result.
     pub const MAX_BOUNCES: u32 = 64;
 }
 
@@ -123,6 +128,7 @@ impl Engine {
             sample: 0,
             pixel: 0,
             budget: SMALLEST_BATCH,
+            view_batches: 0,
         }
     }
 
@@ -165,7 +171,7 @@ impl Engine {
             }
             cache
                 .geometry
-                .clone()
+                .upgrade()
                 .filter(|geometry| geometry.matches(data))
         };
         let built = self
@@ -178,7 +184,7 @@ impl Engine {
             })
             .await??;
         let mut cache = lock(&self.inner.cache);
-        cache.geometry = Some(built.geometry.clone());
+        cache.geometry = Arc::downgrade(&built.geometry);
         cache.residents.push(Arc::downgrade(&built));
         Ok(built)
     }
@@ -246,6 +252,8 @@ pub struct Job {
     sample: u32,
     pixel: u32,
     budget: u32,
+    /// The view batches the engine had run when this job last looked.
+    view_batches: u64,
 }
 
 impl Job {
@@ -301,9 +309,13 @@ impl Job {
             paths,
         };
         let elapsed = engine.batch(Priority::Final, gpu, batch).await?;
-        if elapsed > BATCH_MS * 2.0 {
+        // Short batches only serve a view that waits for its turn. Without
+        // one, larger batches spend less of the time on fixed costs.
+        let view_batches = lock(&engine.inner.turns).view_batches;
+        let beside_a_view = std::mem::replace(&mut self.view_batches, view_batches) != view_batches;
+        if beside_a_view && elapsed > BATCH_MS * 2.0 {
             self.budget = (paths / 2).max(SMALLEST_BATCH);
-        } else if elapsed < BATCH_MS / 2.0 {
+        } else if !beside_a_view || elapsed < BATCH_MS / 2.0 {
             self.budget = paths.saturating_mul(2);
         }
         let place = u64::from(self.pixel) + u64::from(paths);
@@ -482,6 +494,9 @@ pub(crate) struct Turns {
     views: u32,
     finals: u32,
     last_was_view: bool,
+    /// How many batches views have run, so a final render can tell whether
+    /// a view is drawing beside it.
+    view_batches: u64,
     wakers: Vec<Waker>,
 }
 
@@ -550,6 +565,9 @@ impl Drop for Held<'_> {
         let mut turns = lock(&self.engine.inner.turns);
         turns.busy = false;
         turns.last_was_view = self.priority == Priority::View;
+        if self.priority == Priority::View {
+            turns.view_batches += 1;
+        }
         wake(turns);
     }
 }
@@ -565,6 +583,7 @@ fn wake(mut turns: std::sync::MutexGuard<'_, Turns>) {
 /// The scene state an engine keeps on the GPU.
 #[derive(Debug, Default)]
 pub(crate) struct Cache {
-    geometry: Option<Arc<Geometry>>,
+    /// Both are weak: what no render or view pins is released.
+    geometry: std::sync::Weak<Geometry>,
     residents: Vec<std::sync::Weak<Resident>>,
 }
