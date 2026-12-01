@@ -239,6 +239,73 @@ pub fn to_srgb8(image: &Image) -> Vec<u8> {
         .collect()
 }
 
+/// Checks the limits of an engine's device and returns the limits of drawing
+/// that are below the WebGPU default. Every limit the kernels rely on must be
+/// exactly the default; the engine never draws, so it takes the limits of
+/// drawing as the adapter offers them.
+pub fn drawing_limits_below_default(limits: &opale::wgpu::Limits) -> Vec<String> {
+    let default = opale::wgpu::Limits::default();
+    let drawing = [
+        (
+            "max_vertex_buffers",
+            limits.max_vertex_buffers,
+            default.max_vertex_buffers,
+        ),
+        (
+            "max_vertex_attributes",
+            limits.max_vertex_attributes,
+            default.max_vertex_attributes,
+        ),
+        (
+            "max_vertex_buffer_array_stride",
+            limits.max_vertex_buffer_array_stride,
+            default.max_vertex_buffer_array_stride,
+        ),
+        (
+            "max_bind_groups_plus_vertex_buffers",
+            limits.max_bind_groups_plus_vertex_buffers,
+            default.max_bind_groups_plus_vertex_buffers,
+        ),
+        (
+            "max_inter_stage_shader_variables",
+            limits.max_inter_stage_shader_variables,
+            default.max_inter_stage_shader_variables,
+        ),
+        (
+            "max_color_attachments",
+            limits.max_color_attachments,
+            default.max_color_attachments,
+        ),
+        (
+            "max_color_attachment_bytes_per_sample",
+            limits.max_color_attachment_bytes_per_sample,
+            default.max_color_attachment_bytes_per_sample,
+        ),
+    ];
+    let the_rest = opale::wgpu::Limits {
+        max_vertex_buffers: default.max_vertex_buffers,
+        max_vertex_attributes: default.max_vertex_attributes,
+        max_vertex_buffer_array_stride: default.max_vertex_buffer_array_stride,
+        max_bind_groups_plus_vertex_buffers: default.max_bind_groups_plus_vertex_buffers,
+        max_inter_stage_shader_variables: default.max_inter_stage_shader_variables,
+        max_color_attachments: default.max_color_attachments,
+        max_color_attachment_bytes_per_sample: default.max_color_attachment_bytes_per_sample,
+        ..limits.clone()
+    };
+    assert_eq!(
+        the_rest, default,
+        "the limits the kernels rely on are the WebGPU defaults"
+    );
+    drawing
+        .into_iter()
+        .filter(|(name, device, default)| {
+            assert!(device <= default, "{name} is above the default");
+            device < default
+        })
+        .map(|(name, device, default)| format!("{name} {device} (the default is {default})"))
+        .collect()
+}
+
 /// Opens the adapter the run must use. `OPALE_ADAPTER` names it: `vulkan`,
 /// `d3d12` or `metal`. Without it the platform default is used. A missing
 /// adapter fails the test; it is never skipped.

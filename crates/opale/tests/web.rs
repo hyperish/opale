@@ -69,7 +69,10 @@ async fn the_webgpu_adapter_opens_with_default_limits() {
         browser_gpu().await,
         info.software
     );
-    assert_eq!(engine.device().limits(), opale::wgpu::Limits::default());
+    console_log!(
+        "limits of drawing below the default: {:?}",
+        common::drawing_limits_below_default(&engine.device().limits())
+    );
     assert_eq!(engine.device().features(), opale::wgpu::Features::empty());
 }
 
