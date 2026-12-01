@@ -1,0 +1,9 @@
+{
+  "goog:chromeOptions": {
+    "args": [
+      "--enable-unsafe-webgpu",
+      "--enable-gpu",
+      "--use-angle=default"
+    ]
+  }
+}
