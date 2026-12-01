@@ -9,7 +9,8 @@
 mod common;
 
 use common::checks;
-use opale::{Adapter, Engine};
+use opale::{Adapter, Engine, Extent};
+use wasm_bindgen::JsCast;
 use wasm_bindgen_test::{console_log, wasm_bindgen_test, wasm_bindgen_test_configure};
 
 wasm_bindgen_test_configure!(run_in_browser);
@@ -123,6 +124,52 @@ async fn the_largest_scene_fits_one_binding() {
         checks::MOST_TRIANGLES,
         js_sys::Date::now() - started
     );
+}
+
+/// How many frames each row of the measurement below times.
+const VERSIONS: Option<&str> = option_env!("OPALE_YARDSTICK_VERSIONS");
+
+/// Milliseconds from the page's clock, which is finer than the date's.
+fn now() -> f64 {
+    let global = js_sys::global();
+    js_sys::Reflect::get(&global, &"performance".into())
+        .ok()
+        .and_then(|performance| {
+            let now = js_sys::Reflect::get(&performance, &"now".into()).ok()?;
+            let now = now.dyn_into::<js_sys::Function>().ok()?;
+            now.call0(&performance).ok()?.as_f64()
+        })
+        .unwrap_or_else(js_sys::Date::now)
+}
+
+/// The measurement of `tests/yardstick.rs` about a changing scene, in the
+/// browser. Build it with optimization: `run.py --release`.
+#[wasm_bindgen_test]
+#[ignore = "a measurement, not a check; run it with --include-ignored"]
+async fn time_of_a_frame_while_the_scene_changes() {
+    let versions = VERSIONS.map_or(16, |text| text.parse().expect("a number of frames"));
+    let extent = Extent::new(640, 360);
+    console_log!("measured in: {}", browser_gpu().await);
+    for grid in [128, 256] {
+        for image_sky in [false, true] {
+            let engine = engine().await;
+            let rows =
+                checks::a_changing_scene(&engine, grid, image_sky, extent, versions, &now).await;
+            let sky = if image_sky {
+                let (width, height) = checks::CHANGING_SKY;
+                format!("a {width}x{height} sky image")
+            } else {
+                "a uniform sky".to_owned()
+            };
+            console_log!(
+                "{} triangles under {sky} at {}x{}, {versions} frames a row\n{}",
+                2 * grid * grid,
+                extent.width,
+                extent.height,
+                checks::changing_scene_report(&rows)
+            );
+        }
+    }
 }
 
 /// The FLIP metric does not run in the browser, so the images go to

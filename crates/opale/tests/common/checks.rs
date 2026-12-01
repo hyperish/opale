@@ -771,6 +771,191 @@ pub async fn the_largest_scene_fits_one_binding(engine: &Engine) {
     assert!(matches!(too_many, Err(Error::Limit(_))), "{too_many:?}");
 }
 
+// -------------------------------------------------------- a changing scene
+
+/// What changes before each frame of [`a_changing_scene`]. Each kind makes
+/// the engine prepare what the one before it did, and one thing more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// The camera moves. The view starts over; the scene stays as it is.
+    Camera,
+    /// A material changes. The tables of a version are made again.
+    Material,
+    /// A mesh of two triangles is replaced. The triangles of every mesh are
+    /// laid out and uploaded again; the tree of the large mesh is kept.
+    SmallMesh,
+    /// The large mesh is replaced. Its tree is built again as well.
+    LargeMesh,
+}
+
+impl Change {
+    /// Every kind, from the least work to the most.
+    pub const ALL: [Self; 4] = [
+        Self::Camera,
+        Self::Material,
+        Self::SmallMesh,
+        Self::LargeMesh,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Camera => "the camera moves",
+            Self::Material => "a material changes",
+            Self::SmallMesh => "a small mesh is replaced",
+            Self::LargeMesh => "the large mesh is replaced",
+        }
+    }
+}
+
+/// A wavy square of `2 * grid * grid` triangles.
+fn waves(grid: u32, phase: f32) -> opale::Mesh {
+    let side = grid + 1;
+    let mut positions = Vec::with_capacity((side * side) as usize);
+    for row in 0..side {
+        for column in 0..side {
+            let x = column as f32 / grid as f32 * 16.0 - 8.0;
+            let z = row as f32 / grid as f32 * 16.0 - 8.0;
+            let height = 0.3 * (1.3 * x + phase).sin() * (1.1 * z + 0.5 * phase).cos();
+            positions.push([x, height, z]);
+        }
+    }
+    let mut indices = Vec::with_capacity((grid * grid * 6) as usize);
+    for row in 0..grid {
+        for column in 0..grid {
+            let corner = row * side + column;
+            let below = corner + side;
+            indices.extend([corner, below, corner + 1, corner + 1, below, below + 1]);
+        }
+    }
+    opale::Mesh::new(positions, indices).expect("a valid mesh")
+}
+
+/// The width and height of the sky image of [`a_changing_scene`].
+pub const CHANGING_SKY: (u32, u32) = (1024, 512);
+
+/// A sky that is brighter overhead, with one bright patch.
+fn patchy_sky() -> Environment {
+    let (width, height) = CHANGING_SKY;
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    for row in 0..height {
+        let up = (core::f32::consts::PI * (row as f32 + 0.5) / height as f32).cos();
+        for column in 0..width {
+            let patch = (100..130).contains(&row) && (500..540).contains(&column);
+            let light = if patch { 20.0 } else { 0.3 + 0.7 * up.max(0.0) };
+            pixels.push([light; 3]);
+        }
+    }
+    Environment::image(width, height, pixels).expect("a valid sky")
+}
+
+/// Times the frames of a view while the scene changes before every frame.
+///
+/// The scene is a wavy square of `2 * grid * grid` triangles and a small
+/// marker, under a uniform sky or an image. For each kind of [`Change`], it
+/// returns how long each of `versions` frames took in milliseconds of
+/// `clock`. A frame is one sample. The time includes the commit, and not the
+/// making of a mesh, which is the app's work.
+pub async fn a_changing_scene(
+    engine: &Engine,
+    grid: u32,
+    image_sky: bool,
+    extent: Extent,
+    versions: u32,
+    clock: &dyn Fn() -> f64,
+) -> Vec<(Change, Vec<f64>)> {
+    let marker_at = |step: u32| {
+        let height = 0.5 + 0.01 * (step % 2) as f32;
+        quad([-9.0, height, -9.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0])
+    };
+    let eye = |step: u32| camera([0.01 * (step % 2) as f32, 6.0, 12.0], [0.0; 3], 0.6);
+    let grey = |step: u32| matte([0.5, 0.4 + 0.1 * (step % 2) as f32, 0.5]);
+
+    let mut edit = engine.scene().edit();
+    let paint = edit.material(grey(0));
+    let mut large = edit.mesh(waves(grid, 0.0));
+    let mut surface = edit.instances(large, paint, &[Transform::IDENTITY]);
+    let mut small = edit.mesh(marker_at(0));
+    let mut marker = edit.instances(small, paint, &[Transform::IDENTITY]);
+    edit.environment(if image_sky {
+        patchy_sky()
+    } else {
+        Environment::Uniform([1.0; 3])
+    });
+    let _ = edit.commit();
+
+    // The first frame compiles the kernels and builds everything, and a
+    // device takes a few frames more to reach its pace.
+    let mut view = engine.view(eye(0), extent);
+    for step in 0..8 {
+        view.set_camera(eye(step));
+        view.frame().await.expect("a frame");
+    }
+    view.set_camera(eye(0));
+    let mut replacements: Vec<opale::Mesh> = (1..=versions)
+        .map(|step| waves(grid, 0.3 * step as f32))
+        .collect();
+
+    let mut rows = Vec::new();
+    for change in Change::ALL {
+        let mut frames = Vec::with_capacity(versions as usize);
+        for step in 1..=versions {
+            let replacement = (change == Change::LargeMesh).then(|| replacements.pop());
+            let started = clock();
+            let mut edit = engine.scene().edit();
+            match change {
+                Change::Camera => view.set_camera(eye(step)),
+                Change::Material => edit.set_material(paint, grey(step)),
+                Change::SmallMesh => {
+                    edit.remove_instances(marker);
+                    edit.remove_mesh(small);
+                    small = edit.mesh(marker_at(step));
+                    marker = edit.instances(small, paint, &[Transform::IDENTITY]);
+                }
+                Change::LargeMesh => {
+                    edit.remove_instances(surface);
+                    edit.remove_mesh(large);
+                    large = edit.mesh(replacement.flatten().expect("one mesh for each step"));
+                    surface = edit.instances(large, paint, &[Transform::IDENTITY]);
+                }
+            }
+            if change == Change::Camera {
+                drop(edit);
+            } else {
+                let _ = edit.commit();
+            }
+            let frame = view.frame().await.expect("a frame");
+            frames.push(clock() - started);
+            assert_eq!(frame.samples, 1, "every change starts the view over");
+        }
+        rows.push((change, frames));
+    }
+    rows
+}
+
+/// The rows of [`a_changing_scene`] as text: the median and the range of each
+/// kind of change, and what each kind adds to the one before it.
+pub fn changing_scene_report(rows: &[(Change, Vec<f64>)]) -> String {
+    let mut text = String::new();
+    let mut before: Option<f64> = None;
+    for (change, frames) in rows {
+        let mut sorted = frames.clone();
+        sorted.sort_by(f64::total_cmp);
+        let Some((&least, &most)) = sorted.first().zip(sorted.last()) else {
+            continue;
+        };
+        let median = sorted[sorted.len() / 2];
+        let added = before.map_or_else(String::new, |before| {
+            format!(" | {:+.1} ms", median - before)
+        });
+        text += &format!(
+            "  {:<26} | {median:>7.1} ({least:.1}-{most:.1}) ms{added}\n",
+            change.label()
+        );
+        before = Some(median);
+    }
+    text
+}
+
 // ------------------------------------------------------- reference scenes
 
 /// The side of the reference images in pixels.
