@@ -1,0 +1,269 @@
+//! Opening an adapter and waiting on its GPU work.
+
+use crate::{Adapter, AdapterInfo, AdapterRequest, Error};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll, Waker},
+};
+
+/// A rendering engine on one GPU device.
+///
+/// Cloning gives another handle to the same engine.
+#[derive(Debug, Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    info: AdapterInfo,
+}
+
+impl Engine {
+    /// Opens the first adapter of the request that works.
+    ///
+    /// The device has the WebGPU default limits and no optional features on
+    /// every adapter, so a kernel that runs here runs on all four.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoAdapter`] lists why each requested adapter was not opened.
+    pub async fn new(request: impl Into<AdapterRequest>) -> Result<Self, Error> {
+        let mut tried = Vec::new();
+        for adapter in request.into().order() {
+            match open(adapter).await {
+                Ok(inner) => {
+                    return Ok(Self {
+                        inner: Arc::new(inner),
+                    });
+                }
+                Err(reason) => tried.push((adapter, reason)),
+            }
+        }
+        Err(Error::NoAdapter(tried))
+    }
+
+    /// The adapter this engine opened.
+    #[must_use]
+    pub fn adapter(&self) -> &AdapterInfo {
+        &self.inner.info
+    }
+
+    /// The GPU device, for hosts that composite on the same device.
+    #[must_use]
+    pub fn device(&self) -> &wgpu::Device {
+        &self.inner.device
+    }
+
+    /// The queue of [`Engine::device`].
+    #[must_use]
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.inner.queue
+    }
+
+    /// Runs `work` and reports a validation or out-of-memory error it caused.
+    pub(crate) async fn checked<T>(&self, work: impl FnOnce() -> T) -> Result<T, Error> {
+        let device = self.device();
+        // The guards are not `Send`, so they end before the first await.
+        let (value, memory, validation) = {
+            let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let value = work();
+            let validation = validation.pop();
+            (value, memory.pop(), validation)
+        };
+        if let Some(error) = validation.await {
+            return Err(Error::Device(error.to_string()));
+        }
+        if let Some(error) = memory.await {
+            return Err(Error::Device(error.to_string()));
+        }
+        Ok(value)
+    }
+
+    /// Waits until the GPU has run everything submitted so far.
+    pub(crate) async fn settle(&self) -> Result<(), Error> {
+        let (set, done) = signal();
+        self.queue().on_submitted_work_done(move || set.set(()));
+        self.pump()?;
+        done.await;
+        Ok(())
+    }
+
+    /// Copies `size` bytes of `buffer` back to the CPU.
+    pub(crate) async fn read(&self, buffer: &wgpu::Buffer, size: u64) -> Result<Vec<u8>, Error> {
+        let device = self.device();
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("opale readback"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, size);
+        self.queue().submit([encoder.finish()]);
+        let (set, mapped) = signal();
+        staging.map_async(wgpu::MapMode::Read, .., move |result| set.set(result));
+        self.pump()?;
+        mapped
+            .await
+            .map_err(|error| Error::Device(error.to_string()))?;
+        let bytes = staging
+            .get_mapped_range(..)
+            .map_err(|error| Error::Device(error.to_string()))?
+            .to_vec();
+        staging.unmap();
+        Ok(bytes)
+    }
+
+    /// Lets the device run callbacks. Browsers run them from their event loop.
+    fn pump(&self) -> Result<(), Error> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.device()
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| Error::Device(error.to_string()))?;
+        Ok(())
+    }
+}
+
+async fn open(adapter: Adapter) -> Result<Inner, String> {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = adapter.backends();
+    let instance = wgpu::Instance::new(descriptor);
+    let found = pick(&instance, adapter).await?;
+    let info = found.get_info();
+    if Adapter::from_backend(info.backend) != Some(adapter) {
+        return Err(format!("the instance returned a {} adapter", info.backend));
+    }
+    let (device, queue) = found
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("opale"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(Inner {
+        device,
+        queue,
+        info: AdapterInfo {
+            adapter,
+            name: info.name,
+            driver: [info.driver, info.driver_info]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+            software: info.device_type == wgpu::DeviceType::Cpu,
+        },
+    })
+}
+
+/// Picks hardware over a software implementation of the same API.
+#[cfg(not(target_arch = "wasm32"))]
+async fn pick(instance: &wgpu::Instance, adapter: Adapter) -> Result<wgpu::Adapter, String> {
+    let rank = |found: &wgpu::Adapter| match found.get_info().device_type {
+        wgpu::DeviceType::DiscreteGpu => 0,
+        wgpu::DeviceType::IntegratedGpu => 1,
+        wgpu::DeviceType::VirtualGpu => 2,
+        wgpu::DeviceType::Other => 3,
+        wgpu::DeviceType::Cpu => 4,
+    };
+    instance
+        .enumerate_adapters(adapter.backends())
+        .await
+        .into_iter()
+        .min_by_key(rank)
+        .ok_or_else(|| "the system has no such adapter".to_owned())
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn pick(instance: &wgpu::Instance, _: Adapter) -> Result<wgpu::Adapter, String> {
+    instance
+        .request_adapter(&wgpu::RequestAdapterOptions::default())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// A value set once from a GPU callback and awaited once.
+fn signal<T>() -> (Set<T>, Signal<T>) {
+    let shared = Arc::new(Mutex::new((None, None)));
+    (Set(shared.clone()), Signal(shared))
+}
+
+type Shared<T> = Arc<Mutex<(Option<T>, Option<Waker>)>>;
+
+struct Set<T>(Shared<T>);
+
+impl<T> Set<T> {
+    fn set(self, value: T) {
+        let waker = {
+            let mut shared = self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            shared.0 = Some(value);
+            shared.1.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+struct Signal<T>(Shared<T>);
+
+impl<T> Future for Signal<T> {
+    type Output = T;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<T> {
+        let mut shared = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match shared.0.take() {
+            Some(value) => Poll::Ready(value),
+            None => {
+                shared.1 = Some(context.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+}
+
+/// Milliseconds on a monotonic-enough clock that also exists in browsers.
+pub(crate) fn now_ms() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        // `performance.now()` exists in windows and workers alike.
+        let global = js_sys::global();
+        js_sys::Reflect::get(&global, &"performance".into())
+            .ok()
+            .and_then(|performance| {
+                let now = js_sys::Reflect::get(&performance, &"now".into()).ok()?;
+                let now: js_sys::Function = now.into();
+                now.call0(&performance).ok()?.as_f64()
+            })
+            .unwrap_or_else(js_sys::Date::now)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::{sync::OnceLock, time::Instant};
+        static START: OnceLock<Instant> = OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1e3
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_engine_can_be_shared_between_threads() {
+        fn shared<T: Send + Sync>() {}
+        shared::<super::Engine>();
+    }
+}
