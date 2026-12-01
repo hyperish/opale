@@ -1,14 +1,14 @@
 # 01. 사용 API
 
-**제안 · 2026-12-01**
+**확정 · 2026-12-01**
 
 ## 1. 현재 코드
 
-현재 크레이트에는 스캐폴드의 설정 타입 `ViewportDesc`, `Extent2D`, `GraphicsBackend`, `Color`와 그 단위 테스트만 있습니다. 이 타입들은 아래 API로 교체할 자리입니다. `GraphicsBackend`의 `Metal`, `Vulkan`, `Dx12`, `WebGpu`는 네 어댑터에 대응합니다. `Cpu`를 어떻게 처리할지는 미정입니다([어댑터](03-adapters-and-pipeline.md) §4). [현재 API](../crates/opale/src/lib.rs)
+현재 크레이트에는 스캐폴드의 설정 타입 `ViewportDesc`, `Extent2D`, `GraphicsBackend`, `Color`와 그 단위 테스트만 있습니다. 이 타입들은 아래 API로 교체할 자리입니다. `GraphicsBackend`의 `Metal`, `Vulkan`, `Dx12`, `WebGpu`는 네 어댑터에 대응합니다. `Cpu`는 없애는 것이 제안입니다([어댑터](03-adapters-and-pipeline.md) §4). [현재 API](../crates/opale/src/lib.rs)
 
-## 2. 사용 순서 (제안, 2026-12-01)
+## 2. 사용 순서 (확정, 2026-12-01)
 
-DSL 없이 일반 Rust 값과 메서드로 조립합니다. 아래 이름은 구현 전 제안이며, 호출 순서와 각 단계가 보장하는 것이 계약입니다.
+DSL 없이 일반 Rust 값과 메서드로 조립합니다. 호출 순서와 각 단계가 보장하는 것이 계약입니다. 아래 코드의 이름은 구현 전에 적은 것이라, 구현하면서 달라지면 이 문서를 실제 API로 고칩니다.
 
 ```rust
 // 1. 엔진: 어댑터를 고르고 GPU 디바이스를 연다.
