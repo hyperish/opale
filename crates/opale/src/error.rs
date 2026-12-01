@@ -11,6 +11,10 @@ pub enum Error {
     Device(String),
     /// The adapter ran a kernel and returned a wrong result.
     Mismatch(String),
+    /// A value handed to the engine cannot be used. The text says why.
+    Invalid(String),
+    /// The request is beyond what the baseline path supports.
+    Limit(String),
 }
 
 impl core::fmt::Display for Error {
@@ -25,6 +29,8 @@ impl core::fmt::Display for Error {
             }
             Self::Device(reason) => write!(f, "GPU device error: {reason}"),
             Self::Mismatch(what) => write!(f, "the adapter returned a wrong result: {what}"),
+            Self::Invalid(why) => write!(f, "invalid input: {why}"),
+            Self::Limit(what) => write!(f, "beyond the baseline limits: {what}"),
         }
     }
 }
