@@ -10,10 +10,14 @@ use common::{checks, flip_mean, from_pfm, native_engine};
 use opale::Image;
 use std::path::{Path, PathBuf};
 
+/// Reads a reference image. `OPALE_REFERENCES` names the folder on a device
+/// that does not have the source tree.
 fn reference(name: &str) -> Image {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/references")
-        .join(format!("{name}.pfm"));
+    let folder = std::env::var_os("OPALE_REFERENCES").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/references"),
+        PathBuf::from,
+    );
+    let path = folder.join(format!("{name}.pfm"));
     let bytes = std::fs::read(&path).unwrap_or_else(|error| {
         panic!("the reference image {} must exist: {error}", path.display())
     });

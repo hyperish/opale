@@ -47,10 +47,22 @@ jobs:
   # Each adapter job must get the adapter it asks for. The tests assert the
   # backend and fail when it is missing; they never skip. The timeouts stop a
   # job that waits on a device that will never answer.
+  #
+  # Each desktop job also draws the largest scene one storage binding holds.
   vulkan:
-    name: Vulkan adapter (Linux, Mesa lavapipe)
-    runs-on: ubuntu-24.04
+    name: Vulkan adapter (Linux${{ matrix.label }}, Mesa lavapipe)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            label: ""
+          - runner: ubuntu-24.04-arm
+            label: " arm64"
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    env:
+      OPALE_ADAPTER: vulkan
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -60,35 +72,117 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
       - name: Run the tests on Vulkan
-        env:
-          OPALE_ADAPTER: vulkan
         run: cargo test --workspace --locked -- --nocapture --test-threads=1
+      - name: Draw the largest scene on Vulkan
+        run: cargo test -p opale --locked --test render -- --ignored --nocapture the_largest_scene_fits_one_binding
 
   d3d12:
-    name: D3D12 adapter (Windows, WARP)
-    runs-on: windows-2025
+    name: D3D12 adapter (Windows${{ matrix.label }}, WARP)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            label: ""
+          - runner: windows-11-arm
+            label: " arm64"
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    env:
+      OPALE_ADAPTER: d3d12
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run the tests on D3D12
-        env:
-          OPALE_ADAPTER: d3d12
         run: cargo test --workspace --locked -- --nocapture --test-threads=1
+      - name: Draw the largest scene on D3D12
+        run: cargo test -p opale --locked --test render -- --ignored --nocapture the_largest_scene_fits_one_binding
 
   metal:
     name: Metal adapter (macOS)
     runs-on: macos-15
     timeout-minutes: 30
+    env:
+      OPALE_ADAPTER: metal
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run the tests on Metal
-        env:
-          OPALE_ADAPTER: metal
         run: cargo test --workspace --locked -- --nocapture --test-threads=1
+      - name: Draw the largest scene on Metal
+        run: cargo test -p opale --locked --test render -- --ignored --nocapture the_largest_scene_fits_one_binding
+
+  # The mobile systems run the same test programs directly, not inside an
+  # app: the simulator through `simctl spawn`, the emulator from its shell.
+  ios:
+    name: Metal adapter (iOS simulator)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - name: Boot an iPhone simulator
+        run: |
+          udid=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          found = [(runtime, device) for runtime, group in json.load(sys.stdin)["devices"].items()
+                   for device in group if "iOS" in runtime and device["name"].startswith("iPhone")]
+          runtime, device = sorted(found, key=lambda pair: pair[0])[-1]
+          print("simulator:", device["name"], "on", runtime.rsplit(".", 1)[-1], file=sys.stderr)
+          print(device["udid"])')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid"
+      - name: Run the tests on Metal in the simulator
+        env:
+          CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER: xcrun simctl spawn booted
+          SIMCTL_CHILD_OPALE_ADAPTER: metal
+        run: cargo test -p opale --lib --tests --locked --target aarch64-apple-ios-sim -- --nocapture --test-threads=1
+
+  android:
+    name: Vulkan adapter (Android emulator)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - name: Prepare KVM and the Android NDK
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          tools="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64"
+          {
+            echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$tools/bin/x86_64-linux-android35-clang"
+            echo "CC_x86_64_linux_android=$tools/bin/x86_64-linux-android35-clang"
+            echo "CXX_x86_64_linux_android=$tools/bin/x86_64-linux-android35-clang++"
+            echo "AR_x86_64_linux_android=$tools/bin/llvm-ar"
+            echo "ANDROID_LIBCXX=$tools/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so"
+            echo "CARGO_TARGET_X86_64_LINUX_ANDROID_RUNNER=$GITHUB_WORKSPACE/crates/opale/tests/device/android.sh"
+          } >> "$GITHUB_ENV"
+      # Optimized: an unoptimized build asks wgpu for shader debug information,
+      # and the emulator's renderer ended when it met that in the first run.
+      - name: Build the tests for Android
+        run: cargo test -p opale --lib --tests --locked --release --target x86_64-linux-android --no-run
+      - name: Run the tests on Vulkan in the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          cores: 4
+          ram-size: 4096M
+          script: cargo test -p opale --lib --tests --locked --release --target x86_64-linux-android -- --nocapture --test-threads=1
 
   webgpu:
     name: WebGPU adapter (headless Chrome, SwiftShader)

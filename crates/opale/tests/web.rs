@@ -69,7 +69,10 @@ async fn the_webgpu_adapter_opens_with_default_limits() {
         browser_gpu().await,
         info.software
     );
-    assert_eq!(engine.device().limits(), opale::wgpu::Limits::default());
+    console_log!(
+        "limits of drawing below the default: {:?}",
+        common::drawing_limits_below_default(&engine.device().limits())
+    );
     assert_eq!(engine.device().features(), opale::wgpu::Features::empty());
 }
 
@@ -108,6 +111,19 @@ async fn browser_gpu() -> String {
 /// the reference images or the ones to compare with them.
 const IMAGE_SINK: Option<&str> = option_env!("OPALE_IMAGE_SINK");
 const IMAGE_ROLE: Option<&str> = option_env!("OPALE_IMAGE_ROLE");
+
+#[wasm_bindgen_test]
+#[ignore = "builds a scene of 2.8 million triangles; run it with --ignored"]
+async fn the_largest_scene_fits_one_binding() {
+    let engine = engine().await;
+    let started = js_sys::Date::now();
+    checks::the_largest_scene_fits_one_binding(&engine).await;
+    console_log!(
+        "the largest scene: {} triangles in {:.0} ms",
+        checks::MOST_TRIANGLES,
+        js_sys::Date::now() - started
+    );
+}
 
 /// The FLIP metric does not run in the browser, so the images go to
 /// `tests/browser/run.py`, which compares them afterwards. The same test

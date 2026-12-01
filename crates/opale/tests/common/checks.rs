@@ -715,6 +715,62 @@ pub async fn requests_beyond_the_limits_are_errors(engine: &Engine) {
     );
 }
 
+/// The most triangles a scene holds: 48 bytes each in one 128 MiB storage
+/// binding, less the two of the square that area lights share.
+pub const MOST_TRIANGLES: u32 = (128 << 20) / 48 - 2;
+
+/// A plane of exactly as many triangles as one binding holds renders, and one
+/// triangle more is an error. It takes a while without optimization, so the
+/// harnesses run it only when asked.
+pub async fn the_largest_scene_fits_one_binding(engine: &Engine) {
+    const ACROSS: u32 = 1100;
+    const DOWN: u32 = 1271;
+    assert_eq!(ACROSS * DOWN * 2, MOST_TRIANGLES);
+    let mut positions = Vec::with_capacity(((ACROSS + 1) * (DOWN + 1)) as usize);
+    for row in 0..=DOWN {
+        for column in 0..=ACROSS {
+            positions.push([
+                column as f32 / ACROSS as f32 * 100.0 - 50.0,
+                0.0,
+                row as f32 / DOWN as f32 * 100.0 - 50.0,
+            ]);
+        }
+    }
+    let mut indices = Vec::with_capacity(MOST_TRIANGLES as usize * 3);
+    for row in 0..DOWN {
+        for column in 0..ACROSS {
+            let corner = row * (ACROSS + 1) + column;
+            let below = corner + ACROSS + 1;
+            indices.extend([corner, below, corner + 1, corner + 1, below, below + 1]);
+        }
+    }
+    let (albedo, light) = ([0.7, 0.4, 0.1], [0.8, 1.6, 2.4]);
+    let mut edit = engine.scene().edit();
+    let floor = edit.mesh(opale::Mesh::new(positions, indices).expect("a valid mesh"));
+    let paint = edit.material(matte(albedo));
+    edit.instances(floor, paint, &[Transform::IDENTITY]);
+    edit.environment(Environment::Uniform(light));
+    let version = edit.commit();
+    let view = camera([0.0, 3.0, 0.0], [0.0, 0.0, 0.01], 0.4);
+    let image = render(engine, &version, view, 64, 64, exact()).await;
+    let expected = [0, 1, 2].map(|channel| albedo[channel] * light[channel]);
+    assert_close(centre_mean(&image, 0.8), expected, 0.015, "the plane");
+
+    let mut edit = engine.scene().edit();
+    let extra = edit.mesh(quad([60.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]));
+    edit.instances(extra, paint, &[Transform::IDENTITY]);
+    let version = edit.commit();
+    let desc = RenderDesc {
+        version,
+        camera: view,
+        extent: Extent::new(8, 8),
+        samples: 1,
+        settings: Settings::default(),
+    };
+    let too_many = engine.render(desc).finish().await;
+    assert!(matches!(too_many, Err(Error::Limit(_))), "{too_many:?}");
+}
+
 // ------------------------------------------------------- reference scenes
 
 /// The side of the reference images in pixels.

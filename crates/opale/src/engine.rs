@@ -23,6 +23,8 @@ pub(crate) struct Inner {
     info: AdapterInfo,
     /// Why the device stopped working, once it has.
     lost: Arc<OnceLock<String>>,
+    /// Whether the device runs a dispatch whose size a buffer holds.
+    indirect: bool,
     pub scene: crate::Scene,
     pub tracer: Mutex<Option<Arc<crate::tracer::Tracer>>>,
     pub cache: Mutex<crate::render::Cache>,
@@ -33,7 +35,8 @@ impl Engine {
     /// Opens the first adapter of the request that works.
     ///
     /// The device has the WebGPU default limits and no optional features on
-    /// every adapter, so a kernel that runs here runs on all four.
+    /// every adapter, so a kernel that runs here runs on all four. Only the
+    /// limits of drawing, which the engine never uses, follow the adapter.
     ///
     /// # Errors
     ///
@@ -63,6 +66,12 @@ impl Engine {
     #[must_use]
     pub fn device(&self) -> &wgpu::Device {
         &self.inner.device
+    }
+
+    /// Whether the device sizes a dispatch from a buffer. A device that does
+    /// not runs every kernel over the whole batch instead.
+    pub(crate) fn indirect(&self) -> bool {
+        self.inner.indirect
     }
 
     /// The queue of [`Engine::device`].
@@ -173,6 +182,36 @@ impl Engine {
     }
 }
 
+/// The limits the engine asks a device for: the WebGPU defaults, except the
+/// limits of drawing. The engine makes no render pipeline and begins no render
+/// pass, so it takes those as the adapter offers them, and an adapter that
+/// offers less than the default there still opens.
+fn baseline(offered: &wgpu::Limits) -> wgpu::Limits {
+    let default = wgpu::Limits::default();
+    wgpu::Limits {
+        max_vertex_buffers: default.max_vertex_buffers.min(offered.max_vertex_buffers),
+        max_vertex_attributes: default
+            .max_vertex_attributes
+            .min(offered.max_vertex_attributes),
+        max_vertex_buffer_array_stride: default
+            .max_vertex_buffer_array_stride
+            .min(offered.max_vertex_buffer_array_stride),
+        max_bind_groups_plus_vertex_buffers: default
+            .max_bind_groups_plus_vertex_buffers
+            .min(offered.max_bind_groups_plus_vertex_buffers),
+        max_inter_stage_shader_variables: default
+            .max_inter_stage_shader_variables
+            .min(offered.max_inter_stage_shader_variables),
+        max_color_attachments: default
+            .max_color_attachments
+            .min(offered.max_color_attachments),
+        max_color_attachment_bytes_per_sample: default
+            .max_color_attachment_bytes_per_sample
+            .min(offered.max_color_attachment_bytes_per_sample),
+        ..default
+    }
+}
+
 async fn open(adapter: Adapter) -> Result<Inner, String> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = adapter.backends();
@@ -182,11 +221,27 @@ async fn open(adapter: Adapter) -> Result<Inner, String> {
     if Adapter::from_backend(info.backend) != Some(adapter) {
         return Err(format!("the instance returned a {} adapter", info.backend));
     }
+    let indirect = found
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
+    let offered = found.limits();
+    let limits = baseline(&offered);
+    let mut short = Vec::new();
+    limits.check_limits_with_fail_fn(&offered, false, |name, wanted, offered| {
+        short.push(format!("{name} {offered} (the default is {wanted})"));
+    });
+    if !short.is_empty() {
+        return Err(format!(
+            "the adapter offers less than the WebGPU default limits the kernels rely on: {}",
+            short.join(", ")
+        ));
+    }
     let (device, queue) = found
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("opale"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
+            required_limits: limits,
             ..Default::default()
         })
         .await
@@ -207,6 +262,7 @@ async fn open(adapter: Adapter) -> Result<Inner, String> {
         device,
         queue,
         lost,
+        indirect,
         scene: crate::Scene::new(),
         tracer: Mutex::default(),
         cache: Mutex::default(),
@@ -325,5 +381,39 @@ mod tests {
     fn the_engine_can_be_shared_between_threads() {
         fn shared<T: Send + Sync>() {}
         shared::<super::Engine>();
+    }
+
+    #[test]
+    fn only_the_limits_of_drawing_follow_the_adapter() {
+        let default = wgpu::Limits::default();
+        // An adapter that offers more than the default everywhere.
+        let generous = default.clone().or_better_values_from(&wgpu::Limits {
+            max_inter_stage_shader_variables: 31,
+            max_storage_buffer_binding_size: 1 << 30,
+            ..default.clone()
+        });
+        assert_eq!(super::baseline(&generous), default);
+        // The iOS simulator offers 15 inter-stage variables where the default is 16.
+        let simulator = wgpu::Limits {
+            max_inter_stage_shader_variables: 15,
+            ..default.clone()
+        };
+        let asked = super::baseline(&simulator);
+        assert_eq!(asked.max_inter_stage_shader_variables, 15);
+        assert!(asked.check_limits(&simulator));
+        assert_eq!(
+            wgpu::Limits {
+                max_inter_stage_shader_variables: 16,
+                ..asked
+            },
+            default
+        );
+        // A limit the kernels rely on is not lowered, so the check fails.
+        let small = wgpu::Limits {
+            max_storage_buffer_binding_size: 64 << 20,
+            ..default.clone()
+        };
+        assert_eq!(super::baseline(&small), default);
+        assert!(!super::baseline(&small).check_limits(&small));
     }
 }
