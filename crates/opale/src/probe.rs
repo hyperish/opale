@@ -1,7 +1,6 @@
 //! Checks that an adapter runs the kind of kernel path tracing needs.
 
 use crate::{Engine, Error, engine::now_ms};
-use wgpu::util::DeviceExt;
 
 const LEAF: u32 = u32::MAX;
 const LEAVES: usize = 4096;
@@ -46,11 +45,7 @@ impl Engine {
         let gpu = self
             .checked(|| {
                 let storage = |label, bytes: &[u8], extra| {
-                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some(label),
-                        contents: bytes,
-                        usage: wgpu::BufferUsages::STORAGE | extra,
-                    })
+                    self.upload(label, bytes, wgpu::BufferUsages::STORAGE | extra)
                 };
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("opale probe"),

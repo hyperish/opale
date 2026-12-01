@@ -5,25 +5,10 @@
 //! the test; it is never skipped.
 #![cfg(not(target_arch = "wasm32"))]
 
+mod common;
+
+use common::native_engine as engine;
 use opale::{Adapter, Engine, Error};
-
-fn requested() -> Adapter {
-    match std::env::var("OPALE_ADAPTER").ok().as_deref() {
-        None | Some("") => Adapter::platform_default(),
-        Some("vulkan") => Adapter::Vulkan,
-        Some("d3d12") => Adapter::D3d12,
-        Some("metal") => Adapter::Metal,
-        Some(other) => panic!("OPALE_ADAPTER={other} is not vulkan, d3d12 or metal"),
-    }
-}
-
-fn engine() -> Engine {
-    let adapter = requested();
-    let engine = pollster::block_on(Engine::new(adapter))
-        .unwrap_or_else(|error| panic!("the {adapter} adapter must open: {error}"));
-    assert_eq!(engine.adapter().adapter, adapter);
-    engine
-}
 
 #[test]
 fn the_requested_adapter_opens_with_webgpu_default_limits() {

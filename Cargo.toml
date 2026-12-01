@@ -33,6 +33,8 @@ wgpu = { version = "=30.0.2", default-features = false, features = [
 ] }
 bytemuck = { version = "1.24", features = ["derive"] }
 js-sys = "0.3.107"
+# Tests only: the reference implementation of the FLIP image metric.
+nv-flip = "0.1.2"
 pollster = "0.4"
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4.80"

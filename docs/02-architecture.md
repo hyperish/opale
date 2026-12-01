@@ -40,3 +40,16 @@
 GPU 구현은 `serge`와 같은 `wgpu` 계열의 정확한 버전을 씁니다. 현재 `serge`는 `wgpu =30.0.2`를 고정합니다. 패밀리에서 이 크레이트를 포크할 때 소유자는 `serge`이며 `opale`은 따로 포크하지 않습니다(`hyperish/docs` `07-open-questions.md`, 2026-11-24). 어댑터를 `wgpu` 위에 두는 방식은 [어댑터](03-adapters-and-pipeline.md) §2가 정합니다. [Serge의 의존 선언](https://github.com/hyperish/serge/blob/main/Cargo.toml)
 
 장면 파일 가져오기(glTF, OpenUSD)와 이미지 저장(EXR)은 코어 의존성이 아니라 어댑터 크레이트로 둡니다.
+
+1단계의 직접 의존성은 아래와 같습니다(2026-12-01, `Cargo.lock` 기준). 라이선스는 각 크레이트의 `Cargo.toml`에서 확인했습니다.
+
+| 크레이트 | 버전 | 쓰는 곳 | 라이선스 |
+|---|---|---|---|
+| `wgpu` | `=30.0.2` | 네 어댑터의 디바이스·버퍼·연산 파이프라인 | MIT OR Apache-2.0 |
+| `bytemuck` | 1.25.2 | GPU 버퍼에 올리는 구조체의 바이트 변환 | Zlib OR Apache-2.0 OR MIT |
+| `js-sys` | 0.3.107 | wasm에서만: 브라우저의 `performance.now()` | MIT OR Apache-2.0 |
+| `pollster` | 0.4.0 | 테스트에서만: 네이티브 테스트가 future를 기다림 | Apache-2.0 OR MIT |
+| `nv-flip` | 0.1.2 | 테스트에서만: FLIP 지표의 NVIDIA 참조 구현(C++)을 감싼 크레이트. 네이티브에서만 빌드합니다. | MIT OR Apache-2.0 OR Zlib. 감싼 FLIP 소스(`nv-flip-sys`)는 BSD-3-Clause |
+| `wasm-bindgen`, `wasm-bindgen-futures`, `wasm-bindgen-test` | `=0.2.130`, 0.4.80, `=0.3.80` | 테스트에서만: 브라우저에서 wasm 테스트 실행 | MIT OR Apache-2.0 |
+
+`nv-flip`은 C++ 컴파일러가 있어야 빌드됩니다. 라이브러리 사용자에게는 영향이 없고, 이 레포의 네이티브 테스트를 돌릴 때만 필요합니다.

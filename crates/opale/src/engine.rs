@@ -4,7 +4,7 @@ use crate::{Adapter, AdapterInfo, AdapterRequest, Error};
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll, Waker},
 };
 
@@ -13,14 +13,20 @@ use std::{
 /// Cloning gives another handle to the same engine.
 #[derive(Debug, Clone)]
 pub struct Engine {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 #[derive(Debug)]
-struct Inner {
+pub(crate) struct Inner {
     device: wgpu::Device,
     queue: wgpu::Queue,
     info: AdapterInfo,
+    /// Why the device stopped working, once it has.
+    lost: Arc<OnceLock<String>>,
+    pub scene: crate::Scene,
+    pub tracer: Mutex<Option<Arc<crate::tracer::Tracer>>>,
+    pub cache: Mutex<crate::render::Cache>,
+    pub turns: Mutex<crate::render::Turns>,
 }
 
 impl Engine {
@@ -65,8 +71,18 @@ impl Engine {
         &self.inner.queue
     }
 
+    /// An error once the device is lost. A lost device ignores commands
+    /// without complaint, so every wait on it asks this first and after.
+    fn alive(&self) -> Result<(), Error> {
+        match self.inner.lost.get() {
+            Some(reason) => Err(Error::Device(reason.clone())),
+            None => Ok(()),
+        }
+    }
+
     /// Runs `work` and reports a validation or out-of-memory error it caused.
     pub(crate) async fn checked<T>(&self, work: impl FnOnce() -> T) -> Result<T, Error> {
+        self.alive()?;
         let device = self.device();
         // The guards are not `Send`, so they end before the first await.
         let (value, memory, validation) = {
@@ -82,7 +98,28 @@ impl Engine {
         if let Some(error) = memory.await {
             return Err(Error::Device(error.to_string()));
         }
+        self.alive()?;
         Ok(value)
+    }
+
+    /// Creates a buffer that holds `bytes`.
+    ///
+    /// `create_buffer_init` of wgpu panics on a lost device; this leaves an
+    /// error for [`Engine::checked`] instead.
+    pub(crate) fn upload(
+        &self,
+        label: &'static str,
+        bytes: &[u8],
+        usage: wgpu::BufferUsages,
+    ) -> wgpu::Buffer {
+        let buffer = self.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: bytes.len() as u64,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue().write_buffer(&buffer, 0, bytes);
+        buffer
     }
 
     /// Waits until the GPU has run everything submitted so far.
@@ -91,23 +128,29 @@ impl Engine {
         self.queue().on_submitted_work_done(move || set.set(()));
         self.pump()?;
         done.await;
-        Ok(())
+        self.alive()
     }
 
     /// Copies `size` bytes of `buffer` back to the CPU.
     pub(crate) async fn read(&self, buffer: &wgpu::Buffer, size: u64) -> Result<Vec<u8>, Error> {
         let device = self.device();
-        let staging = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("opale readback"),
-            size,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, size);
-        self.queue().submit([encoder.finish()]);
-        let (set, mapped) = signal();
-        staging.map_async(wgpu::MapMode::Read, .., move |result| set.set(result));
+        let (staging, mapped) = self
+            .checked(|| {
+                let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("opale readback"),
+                    size,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let mut encoder =
+                    device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, size);
+                self.queue().submit([encoder.finish()]);
+                let (set, mapped) = signal();
+                staging.map_async(wgpu::MapMode::Read, .., move |result| set.set(result));
+                (staging, mapped)
+            })
+            .await?;
         self.pump()?;
         mapped
             .await
@@ -148,9 +191,26 @@ async fn open(adapter: Adapter) -> Result<Inner, String> {
         })
         .await
         .map_err(|error| error.to_string())?;
+    let lost = Arc::new(OnceLock::new());
+    {
+        let lost = lost.clone();
+        device.set_device_lost_callback(move |reason, message| {
+            let detail = if message.is_empty() {
+                format!("{reason:?}").to_lowercase()
+            } else {
+                message
+            };
+            let _ = lost.set(format!("the device was lost: {detail}"));
+        });
+    }
     Ok(Inner {
         device,
         queue,
+        lost,
+        scene: crate::Scene::new(),
+        tracer: Mutex::default(),
+        cache: Mutex::default(),
+        turns: Mutex::default(),
         info: AdapterInfo {
             adapter,
             name: info.name,
