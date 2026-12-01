@@ -45,10 +45,12 @@ jobs:
       - run: cargo check -p opale --locked --target wasm32-unknown-unknown
 
   # Each adapter job must get the adapter it asks for. The tests assert the
-  # backend and fail when it is missing; they never skip.
+  # backend and fail when it is missing; they never skip. The timeouts stop a
+  # job that waits on a device that will never answer.
   vulkan:
     name: Vulkan adapter (Linux, Mesa lavapipe)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -65,6 +67,7 @@ jobs:
   d3d12:
     name: D3D12 adapter (Windows, WARP)
     runs-on: windows-2025
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -77,6 +80,7 @@ jobs:
   metal:
     name: Metal adapter (macOS)
     runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -89,6 +93,7 @@ jobs:
   webgpu:
     name: WebGPU adapter (headless Chrome, SwiftShader)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
