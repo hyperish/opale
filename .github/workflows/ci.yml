@@ -82,7 +82,8 @@ jobs:
           OPALE_YARDSTICK_REFERENCE: "0"
           OPALE_YARDSTICK_SAMPLES: "4"
           OPALE_YARDSTICK_REPEATS: "3"
-        run: cargo test -p opale --locked --test yardstick -- --ignored --nocapture
+          OPALE_YARDSTICK_VERSIONS: "2"
+        run: cargo test -p opale --locked --test yardstick -- --ignored --nocapture --test-threads=1
 
   d3d12:
     name: D3D12 adapter (Windows${{ matrix.label }}, WARP)
@@ -111,7 +112,8 @@ jobs:
           OPALE_YARDSTICK_REFERENCE: "0"
           OPALE_YARDSTICK_SAMPLES: "4"
           OPALE_YARDSTICK_REPEATS: "3"
-        run: cargo test -p opale --locked --test yardstick -- --ignored --nocapture
+          OPALE_YARDSTICK_VERSIONS: "2"
+        run: cargo test -p opale --locked --test yardstick -- --ignored --nocapture --test-threads=1
 
   metal:
     name: Metal adapter (macOS)
@@ -132,7 +134,8 @@ jobs:
           OPALE_YARDSTICK_REFERENCE: "0"
           OPALE_YARDSTICK_SAMPLES: "4"
           OPALE_YARDSTICK_REPEATS: "3"
-        run: cargo test -p opale --locked --test yardstick -- --ignored --nocapture
+          OPALE_YARDSTICK_VERSIONS: "2"
+        run: cargo test -p opale --locked --test yardstick -- --ignored --nocapture --test-threads=1
 
   # The mobile systems run the same test programs directly, not inside an
   # app: the simulator through `simctl spawn`, the emulator from its shell.

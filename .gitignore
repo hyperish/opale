@@ -1,4 +1,5 @@
 /target
+/.yardstick
 **/*.rs.bk
 .env
 .env.*

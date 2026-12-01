@@ -114,6 +114,7 @@ def main():
     parser.add_argument("--browser", choices=sorted(DRIVERS), default="chrome", help="the browser to run in")
     parser.add_argument("--gpu", action="store_true", help="in Chrome, use the machine's GPU instead of SwiftShader")
     parser.add_argument("--write-references", action="store_true", help="render and write the reference images")
+    parser.add_argument("--release", action="store_true", help="build the tests with optimization, for measurements")
     parser.add_argument("tests", nargs="*", help="arguments for the browser tests, after --")
     options = parser.parse_args()
     if options.browser != "chrome" and (options.gpu or options.write_references):
@@ -143,7 +144,10 @@ def main():
             environment.pop("WASM_BINDGEN_TEST_WEBDRIVER_JSON", None)
         # The runner gives up on the whole run after this many seconds.
         environment.setdefault("WASM_BINDGEN_TEST_TIMEOUT", "3600")
-        browser = ["cargo", "test", "--target", "wasm32-unknown-unknown", "-p", "opale", "--test", "web", "--locked", "--"]
+        browser = ["cargo", "test", "--target", "wasm32-unknown-unknown", "-p", "opale", "--test", "web", "--locked"]
+        if options.release:
+            browser.append("--release")
+        browser.append("--")
         if options.write_references:
             browser.append("the_reference_scenes_render_in_the_browser")
         browser.append("--nocapture")
