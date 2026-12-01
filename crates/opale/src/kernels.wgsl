@@ -594,19 +594,6 @@ fn specular_albedo(material: u32, cosine: f32) -> f32 {
     return mix(materials[material].albedo[low], materials[material].albedo[high], blend);
 }
 
-// How often to sample the specular lobe instead of the diffuse one.
-fn specular_choice(material: u32, wo: vec3<f32>) -> f32 {
-    let m = materials[material];
-    let reflected = specular_albedo(material, wo.z);
-    let glossy = reflected * max(m.specular.r, max(m.specular.g, m.specular.b));
-    let diffuse = (1.0 - reflected) * max(m.base.r, max(m.base.g, m.base.b));
-    var dielectric = 1.0;
-    if glossy + diffuse > 0.0 {
-        dielectric = glossy / (glossy + diffuse);
-    }
-    return mix(dielectric, 1.0, m.base.a);
-}
-
 struct Bsdf {
     // The BSDF value without the cosine.
     f: vec3<f32>,
@@ -614,36 +601,9 @@ struct Bsdf {
     pdf: f32,
 }
 
-// Both directions are in the shading frame, where z is the normal.
-fn evaluate(material: u32, wo: vec3<f32>, wi: vec3<f32>) -> Bsdf {
-    var result: Bsdf;
-    result.f = vec3<f32>(0.0);
-    result.pdf = 0.0;
-    if wo.z <= 0.0 || wi.z <= 0.0 {
-        return result;
-    }
-    let m = materials[material];
-    let alpha = m.surface.x;
-    let h = normalize(wo + wi);
-    let cosine = dot(wo, h);
-    let d = ggx_d(h, alpha);
-    let lambda_o = smith_lambda(wo, alpha);
-    let lambda_i = smith_lambda(wi, alpha);
-    let lobe = d / (4.0 * wo.z * wi.z * (1.0 + lambda_o + lambda_i));
-
-    let reflected = fresnel_dielectric(cosine, m.surface.y);
-    let transmitted = 1.0 - specular_albedo(material, wo.z);
-    let dielectric = m.specular.rgb * reflected * lobe + m.base.rgb * transmitted / PI;
-    let metal = fresnel_metal(cosine, m.base.rgb, m.specular.rgb, m.specular.a) * lobe;
-    result.f = mix(dielectric, metal, m.base.a);
-
-    let choice = specular_choice(material, wo);
-    let glossy_pdf = d / (4.0 * wo.z * (1.0 + lambda_o));
-    result.pdf = choice * glossy_pdf + (1.0 - choice) * wi.z / PI;
-    return result;
-}
-
-// ------------------------------------------------- surfaces light passes
+// Every material takes the same code, whether light passes through it or
+// not: a material without a transmission weight has a boundary that is never
+// chosen and a diffuse base that gets everything the specular lobe leaves.
 
 // Indices of refraction closer than this make no boundary.
 const NO_BOUNDARY: f32 = 1.0e-4;
@@ -658,40 +618,45 @@ fn across(material: u32, inside: bool) -> f32 {
 // How often to take the boundary (reflect or refract by Fresnel) instead of
 // the opaque parts. Seen from inside there is only the boundary.
 fn boundary_choice(material: u32, inside: bool) -> f32 {
-    let m = materials[material];
-    return select(m.transmission.a * (1.0 - m.base.a), 1.0, inside);
+    let weight = materials[material].transmission.a;
+    let metalness = materials[material].base.a;
+    return select(weight * (1.0 - metalness), 1.0, inside);
 }
 
 // How often the opaque parts sample the specular lobe instead of the diffuse
 // one. The diffuse base only gets what does not pass through.
-fn opaque_specular_choice(material: u32, wo: vec3<f32>) -> f32 {
-    let m = materials[material];
+fn specular_choice(material: u32, wo: vec3<f32>) -> f32 {
+    let base = materials[material].base;
+    let specular = materials[material].specular.rgb;
+    let weight = materials[material].transmission.a;
     let reflected = specular_albedo(material, wo.z);
-    let glossy = reflected * max(m.specular.r, max(m.specular.g, m.specular.b));
-    let diffuse = (1.0 - reflected) * (1.0 - m.transmission.a)
-        * max(m.base.r, max(m.base.g, m.base.b));
+    let glossy = reflected * max(specular.r, max(specular.g, specular.b));
+    let diffuse = (1.0 - reflected) * (1.0 - weight) * max(base.r, max(base.g, base.b));
     var dielectric = 1.0;
     if glossy + diffuse > 0.0 {
         dielectric = glossy / (glossy + diffuse);
     }
-    return mix(dielectric, 1.0, m.base.a);
+    return mix(dielectric, 1.0, base.a);
 }
 
-// A material with a transmission weight (Walter et al. 2007 for the
-// refraction). `wo` is on the side the path arrived on, which is +z; `wi` may
-// be on either side.
-fn evaluate_through(material: u32, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -> Bsdf {
+// Both directions are in the shading frame, where z is the normal. `wo` is on
+// the side the path arrived on, which is +z. `wi` below the surface is light
+// that passed through (Walter et al. 2007), which only a material with a
+// transmission weight has.
+fn evaluate(material: u32, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -> Bsdf {
     var result: Bsdf;
     result.f = vec3<f32>(0.0);
     result.pdf = 0.0;
     if wo.z <= 0.0 || wi.z == 0.0 {
         return result;
     }
-    let m = materials[material];
-    let alpha = m.surface.x;
+    let base = materials[material].base;
+    let specular = materials[material].specular;
+    let through = materials[material].transmission;
+    let alpha = materials[material].surface.x;
     let ratio = across(material, inside);
-    let weight = select(m.transmission.a, 1.0, inside);
-    let metalness = select(m.base.a, 0.0, inside);
+    let weight = select(through.a, 1.0, inside);
+    let metalness = select(base.a, 0.0, inside);
     let boundary = boundary_choice(material, inside);
     let lambda_o = smith_lambda(wo, alpha);
     let lambda_i = smith_lambda(wi, alpha);
@@ -703,22 +668,23 @@ fn evaluate_through(material: u32, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -
         let lobe = d / (4.0 * wo.z * wi.z * (1.0 + lambda_o + lambda_i));
         let reflected = fresnel_dielectric(cosine, ratio);
         // specular_color tints light that reflects off the outside only.
-        let tint = select(m.specular.rgb, vec3<f32>(1.0), inside);
+        let tint = select(specular.rgb, vec3<f32>(1.0), inside);
         let diffuse = (1.0 - weight) * (1.0 - specular_albedo(material, wo.z)) / PI;
-        let dielectric = tint * reflected * lobe + m.base.rgb * diffuse;
-        let metal = fresnel_metal(cosine, m.base.rgb, m.specular.rgb, m.specular.a) * lobe;
+        let dielectric = tint * reflected * lobe + base.rgb * diffuse;
+        let metal = fresnel_metal(cosine, base.rgb, specular.rgb, specular.a) * lobe;
         result.f = mix(dielectric, metal, metalness);
 
-        let choice = opaque_specular_choice(material, wo);
+        let choice = specular_choice(material, wo);
         let glossy_pdf = d / (4.0 * wo.z * (1.0 + lambda_o));
         result.pdf = glossy_pdf * (boundary * reflected + (1.0 - boundary) * choice)
             + (1.0 - boundary) * (1.0 - choice) * wi.z / PI;
         return result;
     }
 
-    // Without a boundary the light goes straight on, which no pair of
-    // directions chosen in advance can describe.
-    if abs(ratio - 1.0) < NO_BOUNDARY {
+    // Nothing passes through an opaque material. Without a boundary the
+    // light goes straight on, which no pair of directions chosen in advance
+    // can describe.
+    if boundary <= 0.0 || abs(ratio - 1.0) < NO_BOUNDARY {
         return result;
     }
     // The normal of the facets that refract `wo` into `wi`.
@@ -740,7 +706,7 @@ fn evaluate_through(material: u32, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -
     let d = ggx_d(h, alpha);
     let spread = d * abs(cos_i) / (bend * bend);
     // Radiance narrows or widens with the square of the index it enters.
-    result.f = (1.0 - metalness) * weight * m.transmission.rgb * passed * spread * cos_o
+    result.f = (1.0 - metalness) * weight * through.rgb * passed * spread * cos_o
         / (abs(wi.z) * wo.z * (1.0 + lambda_o + lambda_i) * ratio * ratio);
     result.pdf = boundary * passed * spread * cos_o / (wo.z * (1.0 + lambda_o));
     return result;
@@ -753,7 +719,7 @@ struct Scattered {
     straight: bool,
 }
 
-fn sample_through(material: u32, wo: vec3<f32>, u: vec3<f32>, inside: bool) -> Scattered {
+fn sample_bsdf(material: u32, wo: vec3<f32>, u: vec3<f32>, inside: bool) -> Scattered {
     var result: Scattered;
     result.wi = vec3<f32>(0.0);
     result.straight = false;
@@ -768,8 +734,8 @@ fn sample_through(material: u32, wo: vec3<f32>, u: vec3<f32>, inside: bool) -> S
         }
         let h = sample_visible_normal(wo, alpha, u.xy);
         // A rough facet can reflect below the surface or refract above it.
-        // `evaluate_through` gives each side to one of the two, so a
-        // direction that lands on the other one's side is not a sample.
+        // `evaluate` gives each side to one of the two, so a direction that
+        // lands on the other one's side is not a sample.
         if u.z < boundary * fresnel_dielectric(dot(wo, h), ratio) {
             let wi = reflect(-wo, h);
             if wi.z > 0.0 {
@@ -783,8 +749,9 @@ fn sample_through(material: u32, wo: vec3<f32>, u: vec3<f32>, inside: bool) -> S
         }
         return result;
     }
+    // Without a boundary to choose, `rest` is `u.z` itself.
     let rest = (u.z - boundary) / (1.0 - boundary);
-    if rest < opaque_specular_choice(material, wo) {
+    if rest < specular_choice(material, wo) {
         let h = sample_visible_normal(wo, alpha, u.xy);
         result.wi = reflect(-wo, h);
         return result;
@@ -803,16 +770,6 @@ fn left_after(material: u32, distance: f32) -> vec3<f32> {
         return select(vec3<f32>(1.0), vec3<f32>(0.0), absorption > vec3<f32>(0.0));
     }
     return exp(-absorption * distance);
-}
-
-fn sample_bsdf(material: u32, wo: vec3<f32>, u: vec3<f32>) -> vec3<f32> {
-    if u.z < specular_choice(material, wo) {
-        let h = sample_visible_normal(wo, materials[material].surface.x, u.xy);
-        return reflect(-wo, h);
-    }
-    let radius = sqrt(u.x);
-    let phi = 2.0 * PI * u.y;
-    return vec3<f32>(radius * cos(phi), radius * sin(phi), sqrt(max(1.0 - u.x, 0.0)));
 }
 
 // ------------------------------------------------------------------ shading
@@ -1013,12 +970,7 @@ fn shade(@builtin(global_invocation_id) id: vec3<u32>) {
         let near = wi.z > 0.0 && side > 0.0;
         let far = through && wi.z < 0.0 && side < 0.0;
         if sampled.pdf > 0.0 && (near || far) {
-            var bsdf: Bsdf;
-            if through {
-                bsdf = evaluate_through(material, wo, wi, inside);
-            } else {
-                bsdf = evaluate(material, wo, wi);
-            }
+            let bsdf = evaluate(material, wo, wi, inside);
             var weight = 1.0;
             if frame.sampling == SAMPLING_MIS {
                 weight = power_heuristic(sampled.pdf, bsdf.pdf);
@@ -1045,15 +997,9 @@ fn shade(@builtin(global_invocation_id) id: vec3<u32>) {
     var alive = false;
     if more {
         let u = vec3<f32>(rand(&rng), rand(&rng), rand(&rng));
-        var wi: vec3<f32>;
-        var straight = false;
-        if through {
-            let scattered = sample_through(material, wo, u, inside);
-            wi = scattered.wi;
-            straight = scattered.straight;
-        } else {
-            wi = sample_bsdf(material, wo, u);
-        }
+        let scattered = sample_bsdf(material, wo, u, inside);
+        let wi = scattered.wi;
+        let straight = scattered.straight;
         var world = tangent * wi.x + bitangent * wi.y + shading * wi.z;
         if straight {
             world = path.dir;
@@ -1070,11 +1016,7 @@ fn shade(@builtin(global_invocation_id) id: vec3<u32>) {
                 bsdf.pdf = 1.0;
                 throughput = path.throughput * materials[material].transmission.rgb;
             } else {
-                if through {
-                    bsdf = evaluate_through(material, wo, wi, inside);
-                } else {
-                    bsdf = evaluate(material, wo, wi);
-                }
+                bsdf = evaluate(material, wo, wi, inside);
                 throughput = path.throughput * bsdf.f * (abs(wi.z) / max(bsdf.pdf, 1.0e-30));
             }
             var carried = max(throughput.r, max(throughput.g, throughput.b));
