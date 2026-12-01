@@ -527,6 +527,51 @@ pub async fn absorbing_slab_seen_head_on(engine: &Engine) {
     assert_close(shown, expected, 0.01, "the slab");
 }
 
+/// A sheet that is not closed has its medium on the whole far side. Light
+/// that enters never meets another surface: a medium that absorbs keeps all
+/// of it, and one that does not shows the light beyond, dimmer by the square
+/// of the index because radiance is denser inside.
+pub async fn an_open_sheet_of_glass_is_a_half_space(engine: &Engine) {
+    let light = [1.1, 0.9, 1.3];
+    let mut edit = engine.scene().edit();
+    // The front of the sheet faces +z, towards the camera.
+    let sheet = edit.mesh(quad(
+        [-200.0, -200.0, 0.0],
+        [400.0, 0.0, 0.0],
+        [0.0, 400.0, 0.0],
+    ));
+    let clear = edit.material(glass(0.0));
+    let murky = edit.material(OpenPbr {
+        transmission_color: [0.5, 0.5, 0.5],
+        transmission_depth: 1.0,
+        ..glass(0.0)
+    });
+    edit.instances(sheet, clear, &[Transform::IDENTITY]);
+    edit.instances(sheet, murky, &[Transform::translation([1000.0, 0.0, 0.0])]);
+    edit.environment(Environment::Uniform(light));
+    let version = edit.commit();
+
+    let ior = OpenPbr::default().specular_ior;
+    let reflected = ((ior - 1.0) / (ior + 1.0)).powi(2);
+    for (x, share, what) in [
+        (
+            0.0,
+            reflected + (1.0 - reflected) / (ior * ior),
+            "the clear half-space",
+        ),
+        (1000.0, reflected, "the absorbing half-space"),
+    ] {
+        let view = camera([x, 0.0, 40.0], [x, 0.0, 0.0], 0.02);
+        let image = render(engine, &version, view, 48, 256, exact()).await;
+        assert_close(
+            centre_mean(&image, 0.5),
+            light.map(|l| l * share),
+            0.02,
+            what,
+        );
+    }
+}
+
 /// Light that reaches the floor through rough glass, and the glass itself,
 /// come out the same whichever way the lights are found.
 pub async fn the_three_sampling_modes_agree_through_glass(engine: &Engine) {

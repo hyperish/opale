@@ -43,6 +43,7 @@ on_webgpu!(
     the_three_sampling_modes_agree,
     clear_glass_in_uniform_light,
     absorbing_slab_seen_head_on,
+    an_open_sheet_of_glass_is_a_half_space,
     the_three_sampling_modes_agree_through_glass,
     the_same_seed_repeats_the_image,
     a_render_keeps_its_version_through_commits,
