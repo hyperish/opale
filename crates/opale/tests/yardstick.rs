@@ -7,12 +7,21 @@
 //! multiply into the time to a quality: how many samples the quality needs,
 //! which is the same on every adapter, and what a sample costs here.
 //!
+//! Two rows give the floor of the quality column. No render can read below
+//! the first, which compares two converged renders that differ only in their
+//! seed. The default settings cannot read below the second, which is what
+//! their path length limit costs.
+//!
+//! Every sample count is rendered several times with different seeds; the
+//! table gives the median and the range.
+//!
 //! ```sh
 //! cargo test -p opale --release --test yardstick -- --ignored --nocapture
 //! ```
 //!
 //! - `OPALE_YARDSTICK_SIZE=WIDTHxHEIGHT` sets the image size (640x360).
 //! - `OPALE_YARDSTICK_SAMPLES` sets the largest sample count under test (1024).
+//! - `OPALE_YARDSTICK_REPEATS` sets how often each count is rendered (5).
 //! - `OPALE_YARDSTICK_REFERENCE` sets the samples of the converged render
 //!   (4096); `0` skips it and the quality columns, for an adapter too slow to
 //!   converge. The quality at a sample count can then be read from a faster
@@ -66,13 +75,23 @@ fn render(
     (image, started.elapsed())
 }
 
+/// The median, the least and the greatest of some measurements.
+fn spread(mut values: Vec<f64>) -> (f64, f64, f64) {
+    values.sort_by(f64::total_cmp);
+    (
+        values[values.len() / 2],
+        values[0],
+        values[values.len() - 1],
+    )
+}
+
 #[test]
 #[ignore = "a measurement, not a check; run it with --release --ignored --nocapture"]
 fn time_to_quality_at_the_size_of_a_view() {
     let extent = size();
     let most = number("OPALE_YARDSTICK_SAMPLES", 1024);
+    let repeats = number("OPALE_YARDSTICK_REPEATS", 5).max(1);
     let converged = number("OPALE_YARDSTICK_REFERENCE", 4096);
-    let pixels = f64::from(extent.width) * f64::from(extent.height);
     for name in checks::REFERENCE_SCENES {
         let engine = native_engine();
         let info = engine.adapter();
@@ -85,48 +104,79 @@ fn time_to_quality_at_the_size_of_a_view() {
             extent.width, extent.height, info.adapter, info.name
         );
         let reference = (converged > 0).then(|| {
-            let settings = Settings {
-                seed: checks::REFERENCE_SEED,
+            let exact = |seed| Settings {
+                seed,
                 ..checks::exact()
             };
-            let (image, took) = render(&engine, &scene, extent, converged, settings);
+            let (image, took) = render(
+                &engine,
+                &scene,
+                extent,
+                converged,
+                exact(checks::REFERENCE_SEED),
+            );
             println!("  converged render: {converged} samples in {took:.1?}");
-            image
-        });
-        println!("  samples |      time | million paths/s | mean FLIP");
-        let mut samples = 1;
-        while samples <= most {
-            let settings = Settings {
-                seed: checks::TEST_SEED,
-                ..Settings::default()
-            };
-            let (image, took) = render(&engine, &scene, extent, samples, settings);
-            let rate = pixels * f64::from(samples) / took.as_secs_f64() / 1.0e6;
-            let quality = reference.as_ref().map_or_else(
-                || "-".to_owned(),
-                |reference| format!("{:.4}", flip_mean(reference, &image)),
+            let (again, _) = render(
+                &engine,
+                &scene,
+                extent,
+                converged,
+                exact(checks::REFERENCE_SEED + 1),
             );
             println!(
-                "  {samples:>7} | {:>7.1} ms | {rate:>15.2} | {quality}",
-                took.as_secs_f64() * 1.0e3
+                "  floor, another seed of the converged render: mean FLIP {:.4}",
+                flip_mean(&image, &again)
             );
+            let limited = Settings {
+                seed: checks::REFERENCE_SEED + 2,
+                ..Settings::default()
+            };
+            let (limited, _) = render(&engine, &scene, extent, converged, limited);
+            println!(
+                "  floor, the default settings at {converged} samples: mean FLIP {:.4}",
+                flip_mean(&image, &limited)
+            );
+            image
+        });
+        println!("  samples | time: median (range) ms | mean FLIP: median (range)");
+        let mut samples = 1;
+        while samples <= most {
+            let mut times = Vec::new();
+            let mut errors = Vec::new();
+            for repeat in 0..repeats {
+                let settings = Settings {
+                    seed: checks::TEST_SEED + repeat,
+                    ..Settings::default()
+                };
+                let (image, took) = render(&engine, &scene, extent, samples, settings);
+                times.push(took.as_secs_f64() * 1.0e3);
+                if let Some(reference) = &reference {
+                    errors.push(f64::from(flip_mean(reference, &image)));
+                }
+            }
+            let (time, fastest, slowest) = spread(times);
+            let quality = if errors.is_empty() {
+                "-".to_owned()
+            } else {
+                let (error, least, greatest) = spread(errors);
+                format!("{error:.4} ({least:.4}-{greatest:.4})")
+            };
+            println!("  {samples:>7} | {time:>8.1} ({fastest:.1}-{slowest:.1}) | {quality}");
             samples *= 4;
         }
-        // What the real-time view shows: one frame is one batch.
+        // What the real-time view costs: one frame is one batch.
         let mut view = engine.view(scene.1, extent);
-        let started = Instant::now();
-        let mut frames = 0;
-        let shown = loop {
-            let frame = pollster::block_on(view.frame()).expect("a frame");
-            frames += 1;
-            if frame.samples >= most.min(16) || frames >= 256 {
-                break frame.samples;
-            }
-        };
-        let took = started.elapsed();
+        let mut frames = Vec::new();
+        let mut shown = 0;
+        while shown < most.min(32) && frames.len() < 256 {
+            let started = Instant::now();
+            shown = pollster::block_on(view.frame()).expect("a frame").samples;
+            frames.push(started.elapsed().as_secs_f64() * 1.0e3);
+        }
+        let count = frames.len();
+        let (frame, fastest, slowest) = spread(frames);
         println!(
-            "  view: {frames} frames for {shown} samples in {took:.1?}, {:.1} ms a frame",
-            took.as_secs_f64() * 1.0e3 / f64::from(frames)
+            "  view: {count} frames for {shown} samples, {frame:.1} ({fastest:.1}-{slowest:.1}) ms a frame"
         );
     }
 }
