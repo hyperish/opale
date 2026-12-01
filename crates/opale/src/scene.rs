@@ -103,7 +103,7 @@ pub(crate) struct MeshData {
     pub bvh: OnceLock<Bvh>,
 }
 
-/// The part of the OpenPBR Surface model that stage 1 renders.
+/// The part of the OpenPBR Surface model that the engine renders.
 ///
 /// The field names and defaults are those of OpenPBR Surface 1.1.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -122,6 +122,16 @@ pub struct OpenPbr {
     pub specular_roughness: f32,
     /// Index of refraction of the dielectric.
     pub specular_ior: f32,
+    /// Mixes between the opaque base (0) and a base that light passes
+    /// through (1). The front of a triangle, where its corners run
+    /// counterclockwise, is then the outside.
+    pub transmission_weight: f32,
+    /// The colour of light that has passed through the medium.
+    pub transmission_color: Vec3,
+    /// The distance, in the units of the scene, after which
+    /// `transmission_color` of the light is left. At 0 the colour is a tint
+    /// on every refraction instead, whatever the distance.
+    pub transmission_depth: f32,
 }
 
 impl Default for OpenPbr {
@@ -134,6 +144,9 @@ impl Default for OpenPbr {
             specular_color: [1.0; 3],
             specular_roughness: 0.3,
             specular_ior: 1.5,
+            transmission_weight: 0.0,
+            transmission_color: [1.0; 3],
+            transmission_depth: 0.0,
         }
     }
 }

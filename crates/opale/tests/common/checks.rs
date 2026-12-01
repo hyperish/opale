@@ -406,6 +406,174 @@ pub async fn the_three_sampling_modes_agree(engine: &Engine) {
     }
 }
 
+// --------------------------------------------------------- transmission
+
+/// The largest relative difference between any of `colours` and `expected`.
+fn furthest(colours: &[[f32; 3]], expected: [f32; 3]) -> f32 {
+    colours
+        .iter()
+        .flat_map(|colour| {
+            (0..3).map(move |channel| (colour[channel] / expected[channel] - 1.0).abs())
+        })
+        .fold(0.0, f32::max)
+}
+
+/// A dielectric that light passes through.
+fn glass(roughness: f32) -> OpenPbr {
+    OpenPbr {
+        specular_roughness: roughness,
+        transmission_weight: 1.0,
+        ..OpenPbr::default()
+    }
+}
+
+/// A closed dielectric that absorbs nothing gives back all the light it
+/// gets, so in uniform light it shows that light from everywhere: the
+/// reflection, the refraction in and out, the reflections inside and the
+/// start of every ray on the right side of the surface all have to be right
+/// for that.
+pub async fn clear_glass_in_uniform_light(engine: &Engine) {
+    let light = [0.9, 1.2, 0.6];
+    let mut edit = engine.scene().edit();
+    let ball = edit.mesh(sphere(32, 64));
+    let clear = edit.material(glass(0.0));
+    // Without a boundary and with a tint, light goes straight through and
+    // is tinted on the way in and on the way out.
+    let tint = [0.5, 0.8, 1.0];
+    let tinted = edit.material(OpenPbr {
+        specular_weight: 0.0,
+        transmission_color: tint,
+        ..glass(0.3)
+    });
+    // A rough boundary loses the light that meets two facets, as a rough
+    // metal does. The loss is printed, not asserted.
+    let frosted = edit.material(glass(0.5));
+    edit.instances(ball, clear, &[Transform::IDENTITY]);
+    edit.instances(ball, tinted, &[Transform::translation([1000.0, 0.0, 0.0])]);
+    edit.instances(ball, frosted, &[Transform::translation([2000.0, 0.0, 0.0])]);
+    edit.environment(Environment::Uniform(light));
+    let version = edit.commit();
+
+    let view = |x: f32| camera([x, 0.0, 4.0], [x, 0.0, 0.0], 0.6);
+    let image = render(engine, &version, view(0.0), 48, 256, exact()).await;
+    let cells = grid_means(&image, 4);
+    println!(
+        "clear glass in uniform light: the cells are within {:.2}% of it",
+        100.0 * furthest(&cells, light)
+    );
+    for (cell, mean) in cells.into_iter().enumerate() {
+        assert_close(
+            mean,
+            light,
+            0.02,
+            &format!("cell {cell} of the clear glass"),
+        );
+    }
+    let image = render(engine, &version, view(1000.0), 48, 64, exact()).await;
+    assert_close(
+        centre_mean(&image, 0.3),
+        [0, 1, 2].map(|channel| light[channel] * tint[channel] * tint[channel]),
+        0.01,
+        "the tinted glass without a boundary",
+    );
+    let image = render(engine, &version, view(2000.0), 48, 256, exact()).await;
+    let shown = centre_mean(&image, 0.3);
+    println!(
+        "glass of roughness 0.5 in uniform light shows {:.3} of it",
+        shown[0] / light[0]
+    );
+    assert!(shown[0] <= light[0] * 1.01 && shown[0] >= light[0] * 0.8);
+}
+
+/// A wide slab seen head-on in uniform light. With reflectivity `R` at the
+/// boundary and `a` of the light left after one crossing, the bounces inside
+/// add up to `T = (1−R)²a / (1−R²a²)` let through and
+/// `R′ = R + R(1−R)²a² / (1−R²a²)` sent back.
+pub async fn absorbing_slab_seen_head_on(engine: &Engine) {
+    let light = [1.1, 0.9, 1.3];
+    let left = [0.9, 0.5, 0.2];
+    let thickness = 0.5;
+    let mut edit = engine.scene().edit();
+    let slab = edit.mesh(cuboid(
+        [-200.0, -200.0, -thickness / 2.0],
+        [200.0, 200.0, thickness / 2.0],
+    ));
+    let tinted = edit.material(OpenPbr {
+        transmission_color: left,
+        transmission_depth: thickness,
+        ..glass(0.0)
+    });
+    edit.instances(slab, tinted, &[Transform::IDENTITY]);
+    edit.environment(Environment::Uniform(light));
+    let version = edit.commit();
+    // Narrow enough that every ray meets the slab within 0.6° of its normal.
+    let view = camera([0.0, 0.0, 40.0], [0.0, 0.0, 0.0], 0.02);
+    let image = render(engine, &version, view, 48, 256, exact()).await;
+
+    let ior = f64::from(OpenPbr::default().specular_ior);
+    let reflected = ((ior - 1.0) / (ior + 1.0)).powi(2);
+    let expected = [0, 1, 2].map(|channel| {
+        let a = f64::from(left[channel]);
+        let bounces = 1.0 - reflected * reflected * a * a;
+        let through = (1.0 - reflected).powi(2) * a / bounces;
+        let back = reflected + reflected * (1.0 - reflected).powi(2) * a * a / bounces;
+        (f64::from(light[channel]) * (through + back)) as f32
+    });
+    let shown = centre_mean(&image, 0.5);
+    println!(
+        "slab: shows {shown:?}, the closed form gives {expected:?} ({:.2}% apart)",
+        100.0 * furthest(&[shown], expected)
+    );
+    assert_close(shown, expected, 0.01, "the slab");
+}
+
+/// Light that reaches the floor through rough glass, and the glass itself,
+/// come out the same whichever way the lights are found.
+pub async fn the_three_sampling_modes_agree_through_glass(engine: &Engine) {
+    let mut edit = engine.scene().edit();
+    let floor = edit.mesh(quad([-6.0, 0.0, 6.0], [12.0, 0.0, 0.0], [0.0, 0.0, -12.0]));
+    let ball = edit.mesh(sphere(32, 64));
+    let ground = edit.material(matte([0.6, 0.6, 0.6]));
+    let frosted = edit.material(OpenPbr {
+        transmission_color: [0.6, 0.9, 0.7],
+        transmission_depth: 2.0,
+        ..glass(0.6)
+    });
+    edit.instances(floor, ground, &[Transform::IDENTITY]);
+    edit.instances(ball, frosted, &[Transform::translation([0.0, 1.2, 0.0])]);
+    edit.light(Light::area(
+        [-1.5, 4.0, -1.5],
+        [3.0, 0.0, 0.0],
+        [0.0, 0.0, 3.0],
+        [6.0, 6.0, 5.0],
+    ));
+    edit.environment(Environment::Uniform([0.3, 0.35, 0.4]));
+    let version = edit.commit();
+    let view = camera([0.0, 2.5, 6.0], [0.0, 0.8, 0.0], 0.7);
+
+    let mut images = Vec::new();
+    for sampling in [Sampling::Mis, Sampling::Light, Sampling::Material] {
+        let settings = Settings {
+            sampling,
+            ..exact()
+        };
+        images.push(grid_means(
+            &render(engine, &version, view, 48, 1024, settings).await,
+            3,
+        ));
+    }
+    for (name, other) in [("light", &images[1]), ("material", &images[2])] {
+        for (cell, (mis, alone)) in images[0].iter().zip(other).enumerate() {
+            assert_close(
+                *alone,
+                *mis,
+                0.05,
+                &format!("cell {cell} through glass with {name} sampling alone"),
+            );
+        }
+    }
+}
+
 /// The same seed repeats an image exactly, and another seed does not.
 pub async fn the_same_seed_repeats_the_image(engine: &Engine) {
     let (version, view) = glossy_scene(engine);

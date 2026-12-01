@@ -39,6 +39,11 @@ struct Material {
     specular: [f32; 4],
     surface: [f32; 4],
     emission: [f32; 4],
+    /// rgb: what a refraction through the surface is multiplied by.
+    /// a: transmission_weight.
+    transmission: [f32; 4],
+    /// rgb: absorption per unit of distance inside. a: unused.
+    absorption: [f32; 4],
     albedo: [f32; ALBEDO_STEPS],
 }
 
@@ -363,12 +368,41 @@ fn surface(material: &OpenPbr) -> Material {
     // A mirror is a very narrow lobe, so every surface can be sampled the same way.
     let alpha = (roughness * roughness).max(1.0e-3);
     let eta = modulated_ior(material.specular_ior, weight);
+    let (through, absorption) = medium(
+        color(material.transmission_color),
+        material.transmission_depth,
+    );
     Material {
         base: [base[0], base[1], base[2], unit(material.base_metalness)],
         specular: [tint[0], tint[1], tint[2], weight],
         surface: [alpha, eta, 0.0, 0.0],
         emission: [0.0; 4],
+        transmission: [
+            through[0],
+            through[1],
+            through[2],
+            unit(material.transmission_weight),
+        ],
+        absorption: [absorption[0], absorption[1], absorption[2], 0.0],
         albedo: dielectric_albedo(alpha, eta),
+    }
+}
+
+/// What `transmission_color` and `transmission_depth` mean (OpenPBR,
+/// "Translucent base"): the tint of a refraction and the absorption per unit
+/// of distance.
+///
+/// With a depth, the medium leaves `color` of the light after that distance
+/// and the surface does not tint. Without one there is no medium and every
+/// refraction is tinted.
+fn medium(color: Vec3, depth: f32) -> (Vec3, Vec3) {
+    if depth.is_finite() && depth > 0.0 {
+        // A channel of 0 would absorb everything at once, and the kernels
+        // would then multiply an infinite coefficient by a distance of 0.
+        let absorption = color.map(|channel| -channel.max(1.0e-6).ln() / depth);
+        ([1.0; 3], absorption)
+    } else {
+        (color, [0.0; 3])
     }
 }
 
@@ -505,7 +539,7 @@ mod tests {
     fn the_gpu_records_have_the_sizes_the_kernels_declare() {
         assert_eq!(size_of::<Triangle>(), 48);
         assert_eq!(size_of::<Instance>(), 64);
-        assert_eq!(size_of::<Material>(), 192);
+        assert_eq!(size_of::<Material>(), 224);
         assert_eq!(size_of::<SceneParams>(), 48);
         assert_eq!(size_of::<Node>(), 32);
     }
