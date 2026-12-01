@@ -23,6 +23,8 @@ pub(crate) struct Inner {
     info: AdapterInfo,
     /// Why the device stopped working, once it has.
     lost: Arc<OnceLock<String>>,
+    /// Whether the device runs a dispatch whose size a buffer holds.
+    indirect: bool,
     pub scene: crate::Scene,
     pub tracer: Mutex<Option<Arc<crate::tracer::Tracer>>>,
     pub cache: Mutex<crate::render::Cache>,
@@ -33,7 +35,8 @@ impl Engine {
     /// Opens the first adapter of the request that works.
     ///
     /// The device has the WebGPU default limits and no optional features on
-    /// every adapter, so a kernel that runs here runs on all four.
+    /// every adapter, so a kernel that runs here runs on all four. Only the
+    /// limits of drawing, which the engine never uses, follow the adapter.
     ///
     /// # Errors
     ///
@@ -63,6 +66,12 @@ impl Engine {
     #[must_use]
     pub fn device(&self) -> &wgpu::Device {
         &self.inner.device
+    }
+
+    /// Whether the device sizes a dispatch from a buffer. A device that does
+    /// not runs every kernel over the whole batch instead.
+    pub(crate) fn indirect(&self) -> bool {
+        self.inner.indirect
     }
 
     /// The queue of [`Engine::device`].
@@ -212,6 +221,10 @@ async fn open(adapter: Adapter) -> Result<Inner, String> {
     if Adapter::from_backend(info.backend) != Some(adapter) {
         return Err(format!("the instance returned a {} adapter", info.backend));
     }
+    let indirect = found
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
     let offered = found.limits();
     let limits = baseline(&offered);
     let mut short = Vec::new();
@@ -249,6 +262,7 @@ async fn open(adapter: Adapter) -> Result<Inner, String> {
         device,
         queue,
         lost,
+        indirect,
         scene: crate::Scene::new(),
         tracer: Mutex::default(),
         cache: Mutex::default(),

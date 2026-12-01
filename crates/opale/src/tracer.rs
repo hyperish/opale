@@ -259,7 +259,11 @@ impl Target {
             dispatch: buffer(
                 "opale dispatch",
                 16,
-                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+                if engine.indirect() {
+                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT
+                } else {
+                    wgpu::BufferUsages::STORAGE
+                },
             ),
             stale: true,
             bound: None,
@@ -345,12 +349,16 @@ impl Target {
             let next = u64::from(1 - bounce % 2);
             encoder.clear_buffer(&self.queues, next * 4, Some(4));
             let offset = [bounce * SEGMENT_STRIDE as u32];
-            {
+            // Only as many workgroups as the paths that reached this segment,
+            // where the device can size a dispatch from a buffer. Elsewhere
+            // every kernel covers the batch and leaves at the end of the queue,
+            // which draws the same image.
+            let indirect = engine.indirect();
+            if indirect {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
                 select(&mut pass, PLAN, &offset);
                 pass.dispatch_workgroups(1, 1, 1);
             }
-            // Only as many workgroups as the paths that reached this segment.
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
             let kernels = if bounce < self.settings.max_bounces {
                 &[INTERSECT, SHADE, SHADOW][..]
@@ -359,7 +367,11 @@ impl Target {
             };
             for &kernel in kernels {
                 select(&mut pass, kernel, &offset);
-                pass.dispatch_workgroups_indirect(&self.dispatch, 0);
+                if indirect {
+                    pass.dispatch_workgroups_indirect(&self.dispatch, 0);
+                } else {
+                    pass.dispatch_workgroups(workgroups, 1, 1);
+                }
             }
         }
         {
