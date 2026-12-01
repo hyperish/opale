@@ -170,8 +170,10 @@ jobs:
             echo "ANDROID_LIBCXX=$tools/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so"
             echo "CARGO_TARGET_X86_64_LINUX_ANDROID_RUNNER=$GITHUB_WORKSPACE/crates/opale/tests/device/android.sh"
           } >> "$GITHUB_ENV"
+      # Optimized: an unoptimized build asks wgpu for shader debug information,
+      # and the emulator's renderer ended when it met that in the first run.
       - name: Build the tests for Android
-        run: cargo test -p opale --lib --tests --locked --target x86_64-linux-android --no-run
+        run: cargo test -p opale --lib --tests --locked --release --target x86_64-linux-android --no-run
       - name: Run the tests on Vulkan in the emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -180,7 +182,7 @@ jobs:
           arch: x86_64
           cores: 4
           ram-size: 4096M
-          script: cargo test -p opale --lib --tests --locked --target x86_64-linux-android -- --nocapture --test-threads=1
+          script: cargo test -p opale --lib --tests --locked --release --target x86_64-linux-android -- --nocapture --test-threads=1
 
   webgpu:
     name: WebGPU adapter (headless Chrome, SwiftShader)

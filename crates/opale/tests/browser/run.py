@@ -14,8 +14,8 @@ images afterwards.
     python3 crates/opale/tests/browser/run.py --gpu -- --include-ignored the_largest
 
 Chrome runs headless. Firefox and Safari open a window and use the machine's
-GPU: Firefox gives no WebGPU adapter when headless, and Safari has no headless
-mode. Safari needs "Allow remote automation" turned on once
+GPU: Firefox 161 on macOS gave no WebGPU adapter when headless, and Safari has
+no headless mode. Safari needs "Allow remote automation" turned on once
 (`safaridriver --enable`). Set FIREFOX if Firefox is not where the system
 installs it. Arguments after `--` go to the browser tests.
 
@@ -86,7 +86,8 @@ def firefox_with_a_window(directory):
     """Writes the capabilities that make the driver start Firefox with a window.
 
     The test runner always asks Firefox to run headless, and headless Firefox
-    gives no WebGPU adapter. So the driver starts a wrapper that drops the flag.
+    161 on macOS gave no WebGPU adapter. So the driver starts a wrapper that
+    drops the flag.
     """
     installed = "/Applications/Firefox.app/Contents/MacOS/firefox" if sys.platform == "darwin" else shutil.which("firefox")
     firefox = os.environ.get("FIREFOX") or installed
