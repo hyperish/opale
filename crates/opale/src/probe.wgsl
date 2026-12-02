@@ -72,3 +72,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         queue[slot] = index;
     }
 }
+
+// The scrambled Sobol sequence of `sequence.wgsl`, which `probe.rs` compiles
+// after this file, at known inputs: `sequence.rs` gives the same bits on the
+// CPU.
+@compute @workgroup_size(64)
+fn sequence(@builtin(global_invocation_id) id: vec3<u32>) {
+    let index = id.x;
+    if index >= params.count {
+        return;
+    }
+    let key = keys[index];
+    let numbers = sobol(seed(index, key >> 16u, key ^ index), index % 129u, key);
+    results[index] = vec4<u32>(sobol_0(numbers), sobol_1(numbers), sobol_2(numbers), sobol_3(numbers));
+}

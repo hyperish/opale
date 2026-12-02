@@ -1,6 +1,6 @@
 // The numbers samples are drawn from. `tracer.rs` compiles this file after
-// `kernels.wgsl` as one module. `sequence.rs` has the Sobol sequence on the
-// CPU bit for bit.
+// `kernels.wgsl` as one module, and `probe.rs` after `probe.wgsl`, whose
+// kernel checks it against `sequence.rs` on the CPU bit for bit.
 
 // ---------------------------------------------------------------- random
 

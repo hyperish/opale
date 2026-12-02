@@ -1,6 +1,6 @@
 //! The scrambled Sobol sequence of `sequence.wgsl` on the CPU, bit for bit.
-//! The tests below check on it the properties the sequence is for, since the
-//! CPU can look at every point.
+//! [`Engine::probe`](crate::Engine::probe) compares it with what the adapter
+//! draws, and the tests below check the properties the sequence is for.
 //!
 //! The direction numbers are not written out here: they are made from Joe and
 //! Kuo's parameters by their recurrence, and the tests check the constants in
