@@ -249,7 +249,7 @@ pub fn drawing_limits_below_default(
     tracing: opale::Tracing,
 ) -> Vec<String> {
     let default = match tracing {
-        opale::Tracing::Hardware | opale::Tracing::AnyRayQueries => {
+        opale::Tracing::Hardware => {
             opale::wgpu::Limits::default().using_minimum_supported_acceleration_structure_values()
         }
         opale::Tracing::Compute => opale::wgpu::Limits::default(),
@@ -318,24 +318,27 @@ pub fn drawing_limits_below_default(
 /// The features a device has with `tracing`.
 pub fn features(tracing: opale::Tracing) -> opale::wgpu::Features {
     match tracing {
-        opale::Tracing::Hardware | opale::Tracing::AnyRayQueries => {
-            opale::wgpu::Features::EXPERIMENTAL_RAY_QUERY
-        }
+        opale::Tracing::Hardware => opale::wgpu::Features::EXPERIMENTAL_RAY_QUERY,
         opale::Tracing::Compute => opale::wgpu::Features::empty(),
     }
 }
 
 /// How the run asks to trace rays. `OPALE_TRACING` names it: `hardware`
-/// (the default), `compute`, or `ray-queries`, which takes ray queries on a
-/// CPU implementation as well.
+/// (the default), `compute`, or `ray-queries`, which is `hardware` that takes
+/// ray queries on an API implemented on the CPU as well.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn requested_tracing() -> opale::Tracing {
     match std::env::var("OPALE_TRACING").ok().as_deref() {
-        None | Some("" | "hardware") => opale::Tracing::Hardware,
+        None | Some("" | "hardware" | "ray-queries") => opale::Tracing::Hardware,
         Some("compute") => opale::Tracing::Compute,
-        Some("ray-queries") => opale::Tracing::AnyRayQueries,
         Some(other) => panic!("OPALE_TRACING={other} is not hardware, compute or ray-queries"),
     }
+}
+
+/// Whether `OPALE_TRACING=ray-queries` asks for ray queries on the CPU.
+#[cfg(not(target_arch = "wasm32"))]
+fn ray_queries_on_the_cpu() -> bool {
+    std::env::var("OPALE_TRACING").ok().as_deref() == Some("ray-queries")
 }
 
 /// Opens the adapter the run must use, tracing as `OPALE_TRACING` asks.
@@ -358,7 +361,10 @@ pub fn native_engine_tracing(tracing: opale::Tracing) -> opale::Engine {
         Some("metal") => Adapter::Metal,
         Some(other) => panic!("OPALE_ADAPTER={other} is not vulkan, d3d12 or metal"),
     };
-    let request = opale::AdapterRequest::from(adapter).tracing(tracing);
+    let mut request = opale::AdapterRequest::from(adapter).tracing(tracing);
+    if ray_queries_on_the_cpu() {
+        request = request.ray_queries_on_the_cpu();
+    }
     let engine = pollster::block_on(opale::Engine::new(request))
         .unwrap_or_else(|error| panic!("the {adapter} adapter must open: {error}"));
     assert_eq!(engine.adapter().adapter, adapter);

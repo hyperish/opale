@@ -60,26 +60,18 @@ impl core::fmt::Display for Adapter {
 }
 
 /// How an [`Engine`](crate::Engine) finds where rays hit.
-// The hidden variant is a test hook that can be matched, not a stand-in for
-// `#[non_exhaustive]`.
-#[allow(clippy::manual_non_exhaustive)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Tracing {
     /// The adapter's hardware ray tracing, where a GPU offers ray queries,
     /// and [`Tracing::Compute`] elsewhere. An API implemented on the CPU
     /// (lavapipe, WARP, SwiftShader) takes the compute path even where it
-    /// offers ray queries: they run on the CPU there, and the compute path was
-    /// faster on lavapipe.
+    /// offers ray queries: they run on the CPU there, and on lavapipe they
+    /// made a frame take longer.
     #[default]
     Hardware,
     /// Compute kernels that walk the engine's own trees within the WebGPU
     /// default limits, on every adapter. It draws the reference images.
     Compute,
-    /// Ray queries wherever the adapter offers them, on the CPU as well. Only
-    /// for testing the ray query path on machines without a GPU; an engine
-    /// reports it as [`Tracing::Hardware`].
-    #[doc(hidden)]
-    AnyRayQueries,
 }
 
 /// Which adapters an [`Engine`](crate::Engine) may open, in order of preference.
@@ -90,6 +82,7 @@ pub enum Tracing {
 pub struct AdapterRequest {
     order: Vec<Adapter>,
     tracing: Tracing,
+    ray_queries_on_the_cpu: bool,
 }
 
 impl AdapterRequest {
@@ -99,6 +92,7 @@ impl AdapterRequest {
         Self {
             order: order.into_iter().collect(),
             tracing: Tracing::default(),
+            ray_queries_on_the_cpu: false,
         }
     }
 
@@ -110,8 +104,22 @@ impl AdapterRequest {
         self
     }
 
+    /// With [`Tracing::Hardware`], takes ray queries on an API implemented
+    /// on the CPU as well. Only for testing the hardware path on machines
+    /// without a GPU.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn ray_queries_on_the_cpu(mut self) -> Self {
+        self.ray_queries_on_the_cpu = true;
+        self
+    }
+
     pub(crate) const fn wanted_tracing(&self) -> Tracing {
         self.tracing
+    }
+
+    pub(crate) const fn wants_ray_queries_on_the_cpu(&self) -> bool {
+        self.ray_queries_on_the_cpu
     }
 
     pub(crate) fn order(&self) -> Vec<Adapter> {

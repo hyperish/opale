@@ -72,11 +72,7 @@ fn a_light_below_a_light(engine: &Engine) -> (Version, Camera) {
 /// were 0.00000 to 0.00011 apart and two seeds 0.013 to 0.078.
 #[test]
 fn hardware_ray_tracing_draws_what_the_compute_path_draws() {
-    // `OPALE_TRACING=ray-queries` takes ray queries on a CPU implementation.
-    let hardware = native_engine_tracing(match common::requested_tracing() {
-        Tracing::AnyRayQueries => Tracing::AnyRayQueries,
-        _ => Tracing::Hardware,
-    });
+    let hardware = native_engine_tracing(Tracing::Hardware);
     let compute = native_engine_tracing(Tracing::Compute);
     println!("tracing: {:?}", hardware.adapter().tracing);
     let mut scenes: Vec<(&str, Version, Camera)> = checks::REFERENCE_SCENES
