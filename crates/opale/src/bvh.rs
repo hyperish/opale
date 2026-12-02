@@ -45,10 +45,16 @@ impl Aabb {
         [0, 1, 2].map(|axis| 0.5 * (self.min[axis] + self.max[axis]))
     }
 
-    /// Half the surface area, which is all the split cost needs.
+    /// Half the surface area, which is all the split cost needs. A box that
+    /// holds nothing on any axis has none: [`Self::EMPTY`] on all three, or
+    /// the bounds of an instance whose transform gives one axis NaN.
     fn half_area(self) -> f32 {
         let [x, y, z] = sub(self.max, self.min);
-        if x < 0.0 { 0.0 } else { x * y + y * z + z * x }
+        if x < 0.0 || y < 0.0 || z < 0.0 {
+            0.0
+        } else {
+            x * y + y * z + z * x
+        }
     }
 }
 
@@ -298,6 +304,59 @@ mod tests {
             .collect();
         let bvh = Bvh::build(&bounds, 1);
         assert_eq!(check(&bvh, &bounds, 1), MAX_DEPTH);
+    }
+
+    #[test]
+    fn a_box_that_holds_nothing_on_one_axis_has_no_area() {
+        use crate::math::Transform;
+        // The instance bounds of the scene tree are the corners of a mesh box
+        // moved by the instance transform, which nothing checks for finite
+        // values. When every corner comes out NaN on one axis, `f32::min` and
+        // `max` skip it, so that axis stays at `EMPTY`'s inverted values while
+        // the other two hold the instance.
+        let cases = [
+            // What the scene builds for `Light::area([0.0, f32::NAN, 0.0],
+            // [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], _)` over the unit square.
+            (
+                Transform([
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 0.0, -1.0, f32::NAN],
+                    [0.0, 1.0, 0.0, 0.0],
+                ]),
+                Aabb::of(&[[0.0; 3], [1.0, 1.0, 0.0]]),
+            ),
+            // Finite and invertible, but both products of the height
+            // overflow, with opposite signs, at every corner of a finite mesh.
+            (
+                Transform([
+                    [1.0, 0.0, 0.0, 0.0],
+                    [1.0e30, -1.0e30, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                ]),
+                Aabb::of(&[[1.0e9, 1.0e9, 0.0], [2.0e9, 2.0e9, 1.0]]),
+            ),
+        ];
+        for (transform, mesh) in cases {
+            assert!(transform.inverse().is_some());
+            let corners: Vec<Vec3> = (0..8)
+                .map(|corner| {
+                    transform.point([0, 1, 2].map(|axis| {
+                        if corner >> axis & 1 == 0 {
+                            mesh.min[axis]
+                        } else {
+                            mesh.max[axis]
+                        }
+                    }))
+                })
+                .collect();
+            assert!(corners.iter().all(|corner| corner[1].is_nan()));
+            let bounds = Aabb::of(&corners);
+            assert!(bounds.max[0] >= bounds.min[0], "{bounds:?}");
+            assert!(bounds.max[1] < bounds.min[1], "{bounds:?}");
+            // A cost below zero would make the split heuristic prefer any
+            // split that leaves this box alone on one side.
+            assert_eq!(bounds.half_area(), 0.0, "{bounds:?}");
+        }
     }
 
     #[test]
