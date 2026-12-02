@@ -59,7 +59,7 @@ GPU 구현은 `serge`와 같은 `wgpu` 계열의 정확한 버전을 씁니다. 
 
 | 원본 | 기준 리비전 | 라이선스 | 편입한 곳 | 우리 변경 |
 |---|---|---|---|---|
-| [`sobol_burley`](https://github.com/cessen/sobol_burley) (Nathan Vegdahl) | 0.5.0, `a3c63b0d6dab78961ce5679f5fe6d79c236b7090` (2026-12-02 확인) | MIT OR Apache-2.0 중 MIT. 방향수는 Joe와 Kuo의 BSD 형식 라이선스 | `crates/opale/src/sequence.wgsl`. 고지는 `crates/opale/THIRD_PARTY_NOTICES.md` | Rust에서 WGSL로 옮김. 4차원 묶음 0만 둠. 쓰는 차원만 계산. 씨앗과 65,536개 넘는 샘플 번호는 opale이 정함 |
+| [`sobol_burley`](https://github.com/cessen/sobol_burley) (Nathan Vegdahl) | 0.5.0, `6902813a11cbd6e02f74df866e2083b1154eba7d` (태그 `v0.5.0`, crates.io 패키지의 `.cargo_vcs_info.json`과 같음. 2026-12-02 확인) | MIT OR Apache-2.0 중 MIT. 방향수는 Joe와 Kuo의 BSD 형식 라이선스 | `crates/opale/src/sequence.wgsl`. 고지는 `crates/opale/THIRD_PARTY_NOTICES.md` | Rust에서 WGSL로 옮김. 4차원 묶음 0만 둠. 쓰는 차원만 계산. 씨앗과 65,536개 넘는 샘플 번호는 opale이 정함 |
 
 원본 크레이트는 같은 버전(`=0.5.0`)으로 테스트에서만 의존합니다. WGSL이 원본과 같은 비트를 내는지 모든 어댑터에서 비교하려는 것입니다. ThreeRT의 샘플러는 상수와 해시가 Blender Cycles(Apache-2.0)의 것과 같아 Cycles 코드를 옮긴 것으로 보이므로, §7.1에 따라 포크하지 않습니다.
 
