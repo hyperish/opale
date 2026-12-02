@@ -67,8 +67,10 @@ jobs:
       OPALE_ADAPTER: vulkan
       # Which path the engine takes on this adapter: `hardware` where it
       # offers ray queries, `compute` where it does not. A job that gets the
-      # other one fails (tests/adapters.rs).
-      OPALE_EXPECT_TRACING: compute
+      # other one fails (tests/adapters.rs). Mesa's lavapipe (25.2.8 on
+      # Ubuntu 24.04, 2026-12-02) offers them, so this job runs the tests on
+      # both paths.
+      OPALE_EXPECT_TRACING: hardware
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -78,6 +80,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
       - name: Run the tests on Vulkan
+        run: cargo test --workspace --locked -- --nocapture --test-threads=1
+      - name: Run the tests on Vulkan without ray queries
+        env:
+          OPALE_TRACING: compute
+          OPALE_EXPECT_TRACING: compute
         run: cargo test --workspace --locked -- --nocapture --test-threads=1
       - name: Draw the largest scene on Vulkan
         run: cargo test -p opale --locked --test render -- --ignored --nocapture the_largest_scene_fits_one_binding
