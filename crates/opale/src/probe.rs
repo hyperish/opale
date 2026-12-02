@@ -199,6 +199,9 @@ impl Engine {
     ///
     /// [`Error::Device`] if the adapter rejects the kernel, and
     /// [`Error::Mismatch`] if a number differs from the reference's.
+    // Public only so that opale's own tests, which have the crate, can pass
+    // it in; it is not part of the API in docs/01.
+    #[doc(hidden)]
     pub async fn probe_sequence(
         &self,
         count: u32,
