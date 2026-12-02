@@ -48,3 +48,5 @@ let image = job.finish().await?;
 ## 라이선스
 
 Licensed under the [MIT License](LICENSE).
+
+`Sequence::Sobol`이 쓰는 Sobol 방향수(Joe와 Kuo)와 스크램블 해시(Vegdahl)의 고지는 [`crates/opale/THIRD_PARTY_NOTICES.md`](crates/opale/THIRD_PARTY_NOTICES.md)에 있습니다.

@@ -145,7 +145,8 @@ struct Frame {
     max_bounces: u32,
     sampling: u32,
     capacity: u32,
-    pad: [u32; 3],
+    sequence: u32,
+    pad: [u32; 2],
 }
 
 /// A run of paths. Paths follow the pixels in order, one sample after the
@@ -320,7 +321,8 @@ impl Target {
             max_bounces: self.settings.max_bounces,
             sampling: self.settings.sampling as u32,
             capacity: self.capacity,
-            pad: [0; 3],
+            sequence: self.settings.sequence as u32,
+            pad: [0; 2],
         };
         engine
             .queue()

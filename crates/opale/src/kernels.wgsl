@@ -25,6 +25,9 @@ const SAMPLING_MIS: u32 = 0u;
 const SAMPLING_LIGHT: u32 = 1u;
 const SAMPLING_BSDF: u32 = 2u;
 
+const SEQUENCE_SOBOL: u32 = 0u;
+const SEQUENCE_RANDOM: u32 = 1u;
+
 const ENV_NONE: u32 = 0u;
 const ENV_UNIFORM: u32 = 1u;
 const ENV_IMAGE: u32 = 2u;
@@ -43,6 +46,7 @@ struct Frame {
     max_bounces: u32,
     sampling: u32,
     capacity: u32,
+    sequence: u32,
 }
 
 struct Segment {
@@ -72,6 +76,9 @@ struct Path {
     // Solid-angle density that sampled `dir`, or negative for a camera ray.
     pdf: f32,
     radiance: vec3<f32>,
+    // The state of `rand` under `Sequence::Random`. Under `Sequence::Sobol`
+    // the sample number, which with the pixel and the scatterings keys every
+    // number the path takes.
     rng: u32,
     shadow_origin: vec3<f32>,
     // Length of the pending shadow ray, or zero for none.
@@ -151,8 +158,10 @@ struct Material {
 // The workgroup counts of the dispatches of one segment. Only `plan` binds it.
 @group(0) @binding(13) var<storage, read_write> dispatch: array<u32, 4>;
 
-// The random numbers (`hash`, `seed`, `rand`) are in `sequence.wgsl`, which
-// `tracer.rs` compiles after this file as one module.
+// The numbers samples are drawn from, independent random numbers (`rand`) or
+// the scrambled Sobol sequence (`sobol`), are in `sequence.wgsl`, which
+// `tracer.rs` compiles after this file as one module. The notices for the
+// Sobol sequence are in crates/opale/THIRD_PARTY_NOTICES.md.
 
 // ------------------------------------------------------------ intersection
 
@@ -800,9 +809,22 @@ fn generate(@builtin(global_invocation_id) id: vec3<u32>) {
     let total = frame.width * frame.height;
     let place = frame.tile_start + slot;
     let pixel = place % total;
-    var rng = seed(pixel, frame.sample_index + place / total, frame.seed);
-    let x = (f32(pixel % frame.width) + rand(&rng)) / f32(frame.width);
-    let y = (f32(pixel / frame.width) + rand(&rng)) / f32(frame.height);
+    let sample = frame.sample_index + place / total;
+    // Under Sobol the path carries its sample number where `rand` keeps its
+    // state.
+    var rng = sample;
+    var jitter: vec2<f32>;
+    if frame.sequence == SEQUENCE_RANDOM {
+        rng = seed(pixel, sample, frame.seed);
+        jitter.x = rand(&rng);
+        jitter.y = rand(&rng);
+    } else {
+        // Group 0 is the camera's.
+        let numbers = sobol(seed(pixel, sample >> 16u, frame.seed), 0u, sample);
+        jitter = vec2<f32>(unit(sobol_0(numbers)), unit(sobol_1(numbers)));
+    }
+    let x = (f32(pixel % frame.width) + jitter.x) / f32(frame.width);
+    let y = (f32(pixel / frame.width) + jitter.y) / f32(frame.height);
     let across = 2.0 * x - 1.0;
     let down = 1.0 - 2.0 * y;
     var path: Path;
@@ -936,10 +958,25 @@ fn shade(@builtin(global_invocation_id) id: vec3<u32>) {
     let scatterings = path.bounce & 0xffu;
     let more = scatterings < frame.max_bounces;
     let lit = scene.env_kind != ENV_NONE || scene.quad_count > 0u;
+    // Under Sobol each scattering keys two groups of four dimensions, the
+    // light's and the material's, whatever the path drew before.
+    let sobol_sequence = frame.sequence == SEQUENCE_SOBOL;
+    var pixel_seed = 0u;
+    if sobol_sequence {
+        pixel_seed = seed(path.pixel, path.rng >> 16u, frame.seed);
+    }
 
     if more && lit && frame.sampling != SAMPLING_BSDF {
-        let pick = rand(&rng);
-        let u = vec2<f32>(rand(&rng), rand(&rng));
+        var pick: f32;
+        var u: vec2<f32>;
+        if sobol_sequence {
+            let numbers = sobol(pixel_seed, 1u + 2u * scatterings, path.rng);
+            u = vec2<f32>(unit(sobol_0(numbers)), unit(sobol_1(numbers)));
+            pick = unit(sobol_2(numbers));
+        } else {
+            pick = rand(&rng);
+            u = vec2<f32>(rand(&rng), rand(&rng));
+        }
         var sampled: LightSample;
         if pick < scene.env_select {
             sampled = sample_env(u);
@@ -978,7 +1015,14 @@ fn shade(@builtin(global_invocation_id) id: vec3<u32>) {
 
     var alive = false;
     if more {
-        let u = vec3<f32>(rand(&rng), rand(&rng), rand(&rng));
+        var numbers: Sobol;
+        var u: vec3<f32>;
+        if sobol_sequence {
+            numbers = sobol(pixel_seed, 2u + 2u * scatterings, path.rng);
+            u = vec3<f32>(unit(sobol_0(numbers)), unit(sobol_1(numbers)), unit(sobol_2(numbers)));
+        } else {
+            u = vec3<f32>(rand(&rng), rand(&rng), rand(&rng));
+        }
         let scattered = sample_bsdf(material, wo, u, inside);
         let wi = scattered.wi;
         let straight = scattered.straight;
@@ -1003,7 +1047,14 @@ fn shade(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             var carried = max(throughput.r, max(throughput.g, throughput.b));
             if bsdf.pdf > 0.0 && finite(throughput) && scatterings >= ROULETTE_AFTER && carried < 1.0 {
-                if rand(&rng) < carried {
+                // The material's group keeps its fourth dimension for this.
+                var survive: f32;
+                if sobol_sequence {
+                    survive = unit(sobol_3(numbers));
+                } else {
+                    survive = rand(&rng);
+                }
+                if survive < carried {
                     throughput /= carried;
                 } else {
                     carried = 0.0;
