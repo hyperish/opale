@@ -103,3 +103,82 @@ fn hardware_ray_tracing_draws_what_the_compute_path_draws() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// A floor of two tiles and a wall, the first tile mesh lit from above.
+fn tiles_and_a_wall(engine: &Engine) -> (opale::Edit, opale::MeshId, Camera) {
+    let mut edit = engine.scene().edit();
+    let paint = edit.material(OpenPbr {
+        base_color: [0.7, 0.6, 0.5],
+        specular_weight: 0.0,
+        ..OpenPbr::default()
+    });
+    let first = edit.mesh(quad([-3.0, 0.0, 3.0], [3.0, 0.0, 0.0], [0.0, 0.0, -6.0]));
+    let wall = edit.mesh(quad([-3.0, 0.0, -3.0], [6.0, 0.0, 0.0], [0.0, 3.0, 0.0]));
+    edit.instances(first, paint, &[Transform::IDENTITY]);
+    edit.instances(wall, paint, &[Transform::IDENTITY]);
+    // `edge_u × edge_v` points down.
+    edit.light(Light::area(
+        [-0.5, 2.5, -0.5],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [6.0, 6.0, 6.0],
+    ));
+    edit.environment(Environment::Uniform([0.05; 3]));
+    let camera = Camera {
+        position: [0.0, 2.5, 6.0],
+        target: [0.0, 0.5, 0.0],
+        up: [0.0, 1.0, 0.0],
+        vertical_fov: 0.9,
+    };
+    (edit, first, camera)
+}
+
+/// A mesh that a new mesh table shares with the last keeps its BLAS on the
+/// hardware path, though its triangles move in the table: the first mesh is
+/// removed and a new one added while a render of the last version still
+/// holds its geometry, which is then let go before the new version renders.
+#[test]
+fn a_mesh_kept_across_mesh_tables_draws_what_the_compute_path_draws() {
+    let hardware = native_engine_tracing(Tracing::Hardware);
+    let compute = native_engine_tracing(Tracing::Compute);
+    let (edit, first, camera) = tiles_and_a_wall(&hardware);
+    let last = edit.commit();
+    let desc = |version: &Version| RenderDesc {
+        version: version.clone(),
+        camera,
+        extent: Extent::new(160, 120),
+        samples: SAMPLES,
+        settings: Settings::default(),
+    };
+    let mut holding = hardware.render(desc(&last));
+    pollster::block_on(holding.advance()).expect("the last version renders");
+
+    let mut edit = hardware.scene().edit();
+    edit.remove_mesh(first);
+    let paint = edit.material(OpenPbr {
+        base_color: [0.4, 0.6, 0.7],
+        specular_weight: 0.0,
+        ..OpenPbr::default()
+    });
+    let second = edit.mesh(quad([0.0, 0.0, 3.0], [3.0, 0.0, 0.0], [0.0, 0.0, -6.0]));
+    edit.instances(second, paint, &[Transform::IDENTITY]);
+    let next = edit.commit();
+    let mut drawing = hardware.render(desc(&next));
+    pollster::block_on(drawing.advance()).expect("the next version starts");
+    drop(holding);
+    drop(last);
+
+    let on_hardware = pollster::block_on(drawing.finish()).expect("the render finishes");
+    let on_compute = render(&compute, &next, camera, 0);
+    let other_seed = render(&compute, &next, camera, 1);
+    let paths = flip_mean(&on_compute, &on_hardware);
+    let seeds = flip_mean(&on_compute, &other_seed);
+    println!(
+        "tracing: {:?}; the two paths {paths:.5}, two seeds {seeds:.5}",
+        hardware.adapter().tracing
+    );
+    assert!(
+        paths < seeds / 20.0,
+        "the two paths differ by {paths}, two seeds by {seeds}"
+    );
+}
