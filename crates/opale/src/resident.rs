@@ -16,7 +16,10 @@ use crate::{
     scene::{Environment, Light, MeshData, MeshId, OpenPbr, SceneData, Version},
 };
 use bytemuck::{Pod, Zeroable};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 /// The WebGPU default for one storage buffer binding.
 const BINDING_LIMIT: usize = 128 << 20;
@@ -122,7 +125,9 @@ impl Geometry {
         Arc::ptr_eq(&self.meshes, &data.meshes)
     }
 
-    pub fn build(engine: &Engine, data: &SceneData) -> Result<Self, Error> {
+    /// Builds the geometry of `data`'s mesh table. With hardware ray tracing,
+    /// a mesh whose data `last` also has keeps the BLAS `last` built for it.
+    pub fn build(engine: &Engine, data: &SceneData, last: Option<&Self>) -> Result<Self, Error> {
         let hardware = engine.tracing() == Tracing::Hardware;
         let mut nodes: Vec<Node> = Vec::new();
         let mut positions: Vec<Triangle> = Vec::new();
@@ -197,7 +202,19 @@ impl Geometry {
                 triangles,
                 wgpu::BufferUsages::BLAS_INPUT,
             )?;
-            let blases = build_blases(engine, &positions, slots.values_mut().chain([&mut quad]))?;
+            // A BLAS keeps no reference to the vertices it was built from, so
+            // a mesh whose data did not change keeps its BLAS wherever its
+            // triangles now sit in the table.
+            let kept = last.map(Self::blases).unwrap_or_default();
+            let mut wanted: Vec<(&mut Slot, Option<wgpu::Blas>)> = slots
+                .iter_mut()
+                .map(|(id, slot)| {
+                    let key = Some(Arc::as_ptr(&data.meshes[id]));
+                    (slot, kept.get(&key).cloned())
+                })
+                .collect();
+            wanted.push((&mut quad, kept.get(&None).cloned()));
+            let blases = build_blases(engine, &positions, wanted)?;
             (positions, Trees::Hardware(blases))
         } else {
             let positions = storage(engine, "opale positions", triangles)?;
@@ -213,6 +230,26 @@ impl Geometry {
             positions,
             normals: storage(engine, "opale normals", bytemuck::cast_slice(&normals))?,
         })
+    }
+
+    /// The BLAS of each mesh, by the address of its data, and of the unit
+    /// square under `None`. Empty on the compute path.
+    fn blases(&self) -> HashMap<Option<*const MeshData>, wgpu::Blas> {
+        let Trees::Hardware(blases) = &self.trees else {
+            return HashMap::new();
+        };
+        let mut kept: HashMap<_, _> = self
+            .slots
+            .iter()
+            .filter_map(|(id, slot)| {
+                let blas = blases[slot.blas?].clone();
+                Some((Some(Arc::as_ptr(&self.meshes[id])), blas))
+            })
+            .collect();
+        if let Some(at) = self.quad.blas {
+            kept.insert(None, blases[at].clone());
+        }
+        kept
     }
 }
 
@@ -238,17 +275,26 @@ fn settle_builds(engine: &Engine, submission: wgpu::SubmissionIndex) -> Result<(
     Ok(())
 }
 
-/// Builds a BLAS for each slot with triangles from its run of `positions`,
-/// records it in the slot, and submits the builds.
+/// Gives each slot with triangles a BLAS, the one paired with it or one
+/// built from its run of `positions`, records it in the slot, and submits the
+/// builds, if any.
 fn build_blases<'a>(
     engine: &Engine,
     positions: &wgpu::Buffer,
-    slots: impl Iterator<Item = &'a mut Slot>,
+    slots: impl IntoIterator<Item = (&'a mut Slot, Option<wgpu::Blas>)>,
 ) -> Result<Vec<wgpu::Blas>, Error> {
     let device = engine.device();
     let mut blases = Vec::new();
     let mut runs = Vec::new();
-    for slot in slots.filter(|slot| slot.count > 0) {
+    for (slot, kept) in slots {
+        if slot.count == 0 {
+            continue;
+        }
+        if let Some(blas) = kept {
+            blases.push(blas);
+            slot.blas = Some(blases.len() - 1);
+            continue;
+        }
         let size = wgpu::BlasTriangleGeometrySizeDescriptor {
             vertex_format: wgpu::VertexFormat::Float32x3,
             vertex_count: slot.count * 3,
@@ -267,13 +313,15 @@ fn build_blases<'a>(
             },
         ));
         slot.blas = Some(blases.len() - 1);
-        runs.push((size, slot.first * 3));
+        runs.push((blases.len() - 1, size, slot.first * 3));
     }
-    let entries: Vec<wgpu::BlasBuildEntry<'_>> = blases
+    if runs.is_empty() {
+        return Ok(blases);
+    }
+    let entries: Vec<wgpu::BlasBuildEntry<'_>> = runs
         .iter()
-        .zip(&runs)
-        .map(|(blas, (size, first_vertex))| wgpu::BlasBuildEntry {
-            blas,
+        .map(|(at, size, first_vertex)| wgpu::BlasBuildEntry {
+            blas: &blases[*at],
             geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
                 size,
                 vertex_buffer: positions,
