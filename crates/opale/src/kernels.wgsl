@@ -821,7 +821,7 @@ fn generate(@builtin(global_invocation_id) id: vec3<u32>) {
     } else {
         // Group 0 is the camera's.
         let numbers = sobol(seed(pixel, sample >> 16u, frame.seed), 0u, sample);
-        jitter = vec2<f32>(unit(sobol_0(numbers)), unit(sobol_1(numbers)));
+        jitter = vec2<f32>(sobol_0(numbers), sobol_1(numbers));
     }
     let x = (f32(pixel % frame.width) + jitter.x) / f32(frame.width);
     let y = (f32(pixel / frame.width) + jitter.y) / f32(frame.height);
@@ -971,8 +971,8 @@ fn shade(@builtin(global_invocation_id) id: vec3<u32>) {
         var u: vec2<f32>;
         if sobol_sequence {
             let numbers = sobol(pixel_seed, 1u + 2u * scatterings, path.rng);
-            u = vec2<f32>(unit(sobol_0(numbers)), unit(sobol_1(numbers)));
-            pick = unit(sobol_2(numbers));
+            u = vec2<f32>(sobol_0(numbers), sobol_1(numbers));
+            pick = sobol_2(numbers);
         } else {
             pick = rand(&rng);
             u = vec2<f32>(rand(&rng), rand(&rng));
@@ -1019,7 +1019,7 @@ fn shade(@builtin(global_invocation_id) id: vec3<u32>) {
         var u: vec3<f32>;
         if sobol_sequence {
             numbers = sobol(pixel_seed, 2u + 2u * scatterings, path.rng);
-            u = vec3<f32>(unit(sobol_0(numbers)), unit(sobol_1(numbers)), unit(sobol_2(numbers)));
+            u = vec3<f32>(sobol_0(numbers), sobol_1(numbers), sobol_2(numbers));
         } else {
             u = vec3<f32>(rand(&rng), rand(&rng), rand(&rng));
         }
@@ -1050,7 +1050,7 @@ fn shade(@builtin(global_invocation_id) id: vec3<u32>) {
                 // The material's group keeps its fourth dimension for this.
                 var survive: f32;
                 if sobol_sequence {
-                    survive = unit(sobol_3(numbers));
+                    survive = sobol_3(numbers);
                 } else {
                     survive = rand(&rng);
                 }

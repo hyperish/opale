@@ -1,6 +1,6 @@
 //! Checks that an adapter runs the kind of kernel path tracing needs.
 
-use crate::{Engine, Error, engine::now_ms, sequence};
+use crate::{Engine, Error, engine::now_ms};
 
 const LEAF: u32 = u32::MAX;
 const LEAVES: usize = 4096;
@@ -25,9 +25,7 @@ impl Engine {
     ///
     /// The kernel walks a bounding tree with a local stack, writes a result per
     /// key and queues the keys that hit through an atomic counter, like the
-    /// path tracing kernels. After it, untimed, a second kernel draws the
-    /// scrambled Sobol sequence of [`Sequence::Sobol`](crate::Sequence::Sobol)
-    /// at the same keys, which must match the CPU bit for bit.
+    /// path tracing kernels.
     ///
     /// # Errors
     ///
@@ -51,9 +49,7 @@ impl Engine {
                 };
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("opale probe"),
-                    source: wgpu::ShaderSource::Wgsl(
-                        concat!(include_str!("probe.wgsl"), include_str!("sequence.wgsl")).into(),
-                    ),
+                    source: wgpu::ShaderSource::Wgsl(include_str!("probe.wgsl").into()),
                 });
                 let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some("opale probe"),
@@ -96,7 +92,7 @@ impl Engine {
                     bytemuck::cast_slice(&nodes),
                     wgpu::BufferUsages::empty(),
                 );
-                let key_buffer = storage(
+                let lookups = storage(
                     "opale probe keys",
                     bytemuck::cast_slice(&lookups),
                     wgpu::BufferUsages::empty(),
@@ -107,17 +103,16 @@ impl Engine {
                     entries: &[
                         entry(0, &params),
                         entry(1, &nodes),
-                        entry(2, &key_buffer),
+                        entry(2, &lookups),
                         entry(3, &results),
                         entry(4, &counters),
                         entry(5, &queue),
                     ],
                 });
-                let kernel = (pipeline, bindings, params, results, counters, queue);
-                (module, key_buffer, kernel)
+                (pipeline, bindings, params, results, counters, queue)
             })
             .await?;
-        let (module, key_buffer, (pipeline, bindings, params, results, counters, queue)) = gpu;
+        let (pipeline, bindings, params, results, counters, queue) = gpu;
 
         let run = |count: u32| {
             self.queue()
@@ -142,16 +137,16 @@ impl Engine {
         self.settle().await?;
         let finished = now_ms();
 
-        let walked = self.read(&results, u64::from(keys) * 16).await?;
+        let results = self.read(&results, u64::from(keys) * 16).await?;
         let counters = self.read(&counters, 16).await?;
         let queue = self.read(&queue, u64::from(keys) * 4).await?;
-        let walked: &[[u32; 4]] = bytemuck::cast_slice(&walked);
+        let results: &[[u32; 4]] = bytemuck::cast_slice(&results);
         let counters: &[u32] = bytemuck::cast_slice(&counters);
         let queue: &[u32] = bytemuck::cast_slice(&queue);
 
         let mut visits = 0u64;
         let mut hitting = Vec::new();
-        for (index, (got, want)) in (0u32..).zip(walked.iter().zip(&expected)) {
+        for (index, (got, want)) in (0u32..).zip(results.iter().zip(&expected)) {
             let (sum, expected_sum) = (f32::from_bits(got[3]), f32::from_bits(want[3]));
             // A few ulps per square root and per addition, across drivers.
             let close = (sum - expected_sum).abs() <= expected_sum.abs() * 1e-5;
@@ -183,45 +178,6 @@ impl Engine {
                 "the queue does not hold each hitting key exactly once".to_owned(),
             ));
         }
-
-        // The sample sequence at the same keys, after the timing so that it
-        // takes no part in it. It writes over the results already checked.
-        self.checked(|| {
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("opale probe sequence"),
-                layout: None,
-                module: &module,
-                entry_point: Some("sequence"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
-            });
-            let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("opale probe sequence"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &[entry(0, &params), entry(2, &key_buffer), entry(3, &results)],
-            });
-            let mut encoder =
-                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-                pass.set_pipeline(&pipeline);
-                pass.set_bind_group(0, &bindings, &[]);
-                pass.dispatch_workgroups(keys.div_ceil(GROUP), 1, 1);
-            }
-            self.queue().submit([encoder.finish()]);
-        })
-        .await?;
-        let drawn = self.read(&results, u64::from(keys) * 16).await?;
-        let drawn: &[[u32; 4]] = bytemuck::cast_slice(&drawn);
-        for (index, (got, &key)) in (0u32..).zip(drawn.iter().zip(&lookups)) {
-            let want = sequence::sobol(index, key, key ^ index, index % 129);
-            if *got != want {
-                return Err(Error::Mismatch(format!(
-                    "the sample sequence at key {index} gave {got:08x?}; expected {want:08x?}"
-                )));
-            }
-        }
-
         Ok(Probe {
             keys,
             visits,

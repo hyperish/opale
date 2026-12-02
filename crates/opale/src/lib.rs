@@ -60,6 +60,7 @@ mod probe;
 mod render;
 mod resident;
 mod scene;
+#[cfg(test)]
 mod sequence;
 mod tracer;
 
