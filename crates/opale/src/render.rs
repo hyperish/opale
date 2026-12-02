@@ -168,7 +168,10 @@ impl Engine {
         if let Some(tracer) = lock(&self.inner.tracer).clone() {
             return Ok(tracer);
         }
-        let built = Arc::new(self.checked(|| Tracer::new(self.device())).await?);
+        let built = Arc::new(
+            self.checked(|| Tracer::new(self.device(), self.tracing()))
+                .await?,
+        );
         Ok(lock(&self.inner.tracer).get_or_insert(built).clone())
     }
 
