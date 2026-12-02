@@ -48,3 +48,5 @@ let image = job.finish().await?;
 ## 라이선스
 
 Licensed under the [MIT License](LICENSE).
+
+`Sequence::Sobol`이 쓰는 수열은 [`sobol_burley`](https://github.com/cessen/sobol_burley)(MIT)를 포크해 WGSL로 옮긴 것입니다. 그 크레이트와, 크레이트가 가져온 방향수(Joe와 Kuo)와 해시(hash-prospector)의 고지는 [`crates/opale/THIRD_PARTY_NOTICES.md`](crates/opale/THIRD_PARTY_NOTICES.md)에 있습니다.

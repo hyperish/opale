@@ -9,6 +9,7 @@
 //!
 //! ```sh
 //! # Renders, timed after a warm-up; one PFM and one JSON line per job.
+//! # `--sequence` is `sobol` or `random`, by default `Settings::default()`'s.
 //! cargo run --release -p opale --example cornell -- render \
 //!     --out DIR --width 1280 --height 720 --bounces 8 --jobs 1:1,2:1,4:1
 //! # The mean FLIP error of each test image against a reference.
@@ -33,8 +34,8 @@ fn main() {}
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use opale::{
-        Adapter, Camera, Engine, Extent, Image, Light, Mesh, OpenPbr, RenderDesc, Settings,
-        Transform, Version,
+        Adapter, Camera, Engine, Extent, Image, Light, Mesh, OpenPbr, RenderDesc, Sequence,
+        Settings, Transform, Version,
     };
     use pollster::block_on;
     use std::path::PathBuf;
@@ -49,7 +50,8 @@ mod native {
             Some("flip") => flip(&args[1..]),
             _ => Err(
                 "usage: cornell render --out DIR [--width W] [--height H] [--bounces N] \
-                      --jobs SPP:SEED,... | cornell flip REF.pfm TEST.pfm..."
+                      [--sequence sobol|random] --jobs SPP:SEED,... | \
+                      cornell flip REF.pfm TEST.pfm..."
                     .into(),
             ),
         }
@@ -160,6 +162,16 @@ mod native {
         let width: u32 = flag(args, "--width").unwrap_or("1280").parse()?;
         let height: u32 = flag(args, "--height").unwrap_or("720").parse()?;
         let bounces: u32 = flag(args, "--bounces").unwrap_or("8").parse()?;
+        let sequence = match flag(args, "--sequence") {
+            None => Settings::default().sequence,
+            Some("sobol") => Sequence::Sobol,
+            Some("random") => Sequence::Random,
+            Some(other) => return Err(format!("--sequence is sobol or random, not {other}").into()),
+        };
+        let sequence_name = match sequence {
+            Sequence::Sobol => "sobol",
+            Sequence::Random => "random",
+        };
         let jobs: Vec<(u32, u32)> = flag(args, "--jobs")
             .ok_or("--jobs is required")?
             .split(',')
@@ -173,7 +185,7 @@ mod native {
         let engine = block_on(Engine::new(Adapter::platform_default()))?;
         let info = engine.adapter();
         eprintln!(
-            "cornell: {} {} ({}), {width}x{height}, {bounces} bounces",
+            "cornell: {} {} ({}), {width}x{height}, {bounces} bounces, {sequence_name}",
             info.adapter, info.name, info.driver
         );
         let version = scene(&engine)?;
@@ -186,6 +198,7 @@ mod native {
             settings: Settings {
                 max_bounces: bounces,
                 seed,
+                sequence,
                 ..Settings::default()
             },
         };
@@ -209,8 +222,8 @@ mod native {
             std::fs::write(out.join(format!("{name}.pfm")), to_pfm(&image))?;
             let line = format!(
                 "{{\"spp\":{spp},\"seed\":{seed},\"bounces\":{bounces},\"width\":{width},\
-                 \"height\":{height},\"sampling_ms\":{:.3},\"readback_ms\":{:.3},\
-                 \"adapter\":\"{}\"}}",
+                 \"height\":{height},\"sequence\":\"{sequence_name}\",\"sampling_ms\":{:.3},\
+                 \"readback_ms\":{:.3},\"adapter\":\"{}\"}}",
                 sampling.as_secs_f64() * 1e3,
                 readback.as_secs_f64() * 1e3,
                 info.name

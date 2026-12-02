@@ -42,6 +42,16 @@ fn the_adapter_runs_the_traversal_kernel_and_matches_the_cpu() {
     }
 }
 
+/// The Sobol sequence is a port of `sobol_burley`, and must draw what the
+/// crate does, bit for bit.
+#[test]
+fn the_adapter_draws_the_sobol_sequence_of_sobol_burley() {
+    let engine = engine();
+    let reference = |index, seed| sobol_burley::sample_4d(index, 0, seed);
+    pollster::block_on(engine.probe_sequence(1 << 18, reference))
+        .expect("the sequence must match the crate");
+}
+
 #[test]
 fn an_adapter_the_platform_lacks_is_an_error_that_names_it() {
     let missing = if cfg!(windows) {

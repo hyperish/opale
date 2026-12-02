@@ -82,7 +82,9 @@ impl Tracer {
     pub fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("opale kernels"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("kernels.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("kernels.wgsl"), include_str!("sequence.wgsl")).into(),
+            ),
         });
         let kernels = KERNELS.map(|(entry_point, bindings)| {
             let entries: Vec<wgpu::BindGroupLayoutEntry> = bindings
@@ -143,7 +145,8 @@ struct Frame {
     max_bounces: u32,
     sampling: u32,
     capacity: u32,
-    pad: [u32; 3],
+    sequence: u32,
+    pad: [u32; 2],
 }
 
 /// A run of paths. Paths follow the pixels in order, one sample after the
@@ -318,7 +321,8 @@ impl Target {
             max_bounces: self.settings.max_bounces,
             sampling: self.settings.sampling as u32,
             capacity: self.capacity,
-            pad: [0; 3],
+            sequence: self.settings.sequence as u32,
+            pad: [0; 2],
         };
         engine
             .queue()

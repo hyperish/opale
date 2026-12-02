@@ -36,6 +36,9 @@ js-sys = "0.3.107"
 # Tests only: the reference implementation of the FLIP image metric.
 nv-flip = "0.1.2"
 pollster = "0.4"
+# Tests only: the crate the Sobol sequence of `sequence.wgsl` is forked from,
+# which the probe checks the shader against bit for bit.
+sobol_burley = "=0.5.0"
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4.80"
 wasm-bindgen-test = "=0.3.80"

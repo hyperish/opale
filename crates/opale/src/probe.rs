@@ -1,6 +1,6 @@
 //! Checks that an adapter runs the kind of kernel path tracing needs.
 
-use crate::{Engine, Error, engine::now_ms};
+use crate::{Engine, Error, engine::now_ms, sequence};
 
 const LEAF: u32 = u32::MAX;
 const LEAVES: usize = 4096;
@@ -47,10 +47,7 @@ impl Engine {
                 let storage = |label, bytes: &[u8], extra| {
                     self.upload(label, bytes, wgpu::BufferUsages::STORAGE | extra)
                 };
-                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("opale probe"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("probe.wgsl").into()),
-                });
+                let module = module(device);
                 let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some("opale probe"),
                     layout: None,
@@ -185,6 +182,135 @@ impl Engine {
             run_ms: finished - prepared,
         })
     }
+
+    /// Draws the scrambled Sobol sequence of
+    /// [`Sequence::Sobol`](crate::Sequence::Sobol) on the adapter and compares
+    /// every number with `reference`, bit for bit.
+    ///
+    /// The sequence is the `sobol_burley` crate 0.5.0, ported to WGSL. opale
+    /// gives a seed to every pixel, [`Settings::seed`](crate::Settings::seed),
+    /// run of 65,536 samples and group of four dimensions, and the numbers of
+    /// a group at sample `s` are the crate's `sample_4d(s % 65_536, 0, seed)`.
+    /// `reference(s % 65_536, seed)` must return those, by calling the crate,
+    /// which opale depends on in its tests only. The kernel draws `count`
+    /// groups, for pixels, samples, seeds and groups of every size.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Device`] if the adapter rejects the kernel, and
+    /// [`Error::Mismatch`] if a number differs from the reference's.
+    // Public only so that opale's own tests, which have the crate, can pass
+    // it in; it is not part of the API in docs/01.
+    #[doc(hidden)]
+    pub async fn probe_sequence(
+        &self,
+        count: u32,
+        reference: impl Fn(u32, u32) -> [f32; 4],
+    ) -> Result<(), Error> {
+        let count = count.clamp(GROUP, GROUP * 65_535);
+        let draws = draws(count);
+        let device = self.device();
+        let results = self
+            .checked(|| {
+                let module = module(device);
+                let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("opale probe sequence"),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("sequence"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    cache: None,
+                });
+                let params = self.upload(
+                    "opale probe sequence params",
+                    bytemuck::cast_slice(&[count, 0, 0, 0]),
+                    wgpu::BufferUsages::UNIFORM,
+                );
+                let inputs = self.upload(
+                    "opale probe sequence draws",
+                    bytemuck::cast_slice(&draws),
+                    wgpu::BufferUsages::STORAGE,
+                );
+                let results = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("opale probe sequence results"),
+                    size: u64::from(count) * 16,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                });
+                let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("opale probe sequence"),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &[entry(0, &params), entry(3, &results), entry(6, &inputs)],
+                });
+                let mut encoder =
+                    device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                {
+                    let mut pass =
+                        encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                    pass.set_pipeline(&pipeline);
+                    pass.set_bind_group(0, &bindings, &[]);
+                    pass.dispatch_workgroups(count.div_ceil(GROUP), 1, 1);
+                }
+                self.queue().submit([encoder.finish()]);
+                results
+            })
+            .await?;
+        let drawn = self.read(&results, u64::from(count) * 16).await?;
+        let drawn: &[[u32; 4]] = bytemuck::cast_slice(&drawn);
+        for (got, &[pixel, sample, base, group]) in drawn.iter().zip(&draws) {
+            let seed = sequence::group_seed(pixel, sample, base, group);
+            let want = reference(sample & 0xffff, seed).map(f32::to_bits);
+            if *got != want {
+                return Err(Error::Mismatch(format!(
+                    "the Sobol sequence at pixel {pixel}, sample {sample}, seed {base}, \
+                     group {group} gave {got:08x?}; expected {want:08x?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The probe's kernels, with `sequence.wgsl` after them as the path tracing
+/// kernels have it.
+fn module(device: &wgpu::Device) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("opale probe"),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(include_str!("probe.wgsl"), include_str!("sequence.wgsl")).into(),
+        ),
+    })
+}
+
+/// What [`Engine::probe_sequence`] draws: a pixel, a sample, a seed and a
+/// group each. Edge cases come first; the rest take samples of every size, so
+/// that many fall past the first run of 65,536, small seeds as well as any,
+/// and every group the kernels use.
+fn draws(count: u32) -> Vec<[u32; 4]> {
+    let edges = [
+        [0, 0, 0, 0],
+        [0, 0xffff, 0, 0],
+        [0, 0x1_0000, 0, 0],
+        [1, 0x1_ffff, 1, 1],
+        [8_388_607, 1 << 20, 7, 2],
+        [u32::MAX, u32::MAX, u32::MAX, 128],
+    ];
+    let mut random = Random(0x2545_f491);
+    (0..count)
+        .map(|index| {
+            if let Some(&edge) = edges.get(index as usize) {
+                return edge;
+            }
+            let pixel = random.next() % (1 << 23);
+            let sample = random.next() >> (index % 32);
+            let base = if index % 4 == 0 {
+                index % 16
+            } else {
+                random.next()
+            };
+            [pixel, sample, base, index % 129]
+        })
+        .collect()
 }
 
 fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {

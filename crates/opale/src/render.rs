@@ -29,6 +29,20 @@ pub enum Sampling {
     Material = 2,
 }
 
+/// The numbers samples are drawn from. Both converge to the same image and
+/// differ only in noise. The default is chosen by measuring both under the
+/// same conditions; the other exists to compare and check against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum Sequence {
+    /// A Sobol sequence scrambled for each pixel (Burley 2020), which spreads
+    /// the samples of a pixel more evenly than independent numbers do.
+    #[default]
+    Sobol = 0,
+    /// Independent random numbers.
+    Random = 1,
+}
+
 /// Settings that trade accuracy for speed or pick the random sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
@@ -38,11 +52,14 @@ pub struct Settings {
     /// show, and paths that carry little light end early by chance instead,
     /// which loses nothing on average.
     pub max_bounces: u32,
-    /// Selects the random sequence. The same seed gives the same image on
-    /// the same adapter.
+    /// Selects the random numbers, or the scramble of the Sobol sequence.
+    /// The same seed gives the same image on the same adapter, and another
+    /// seed gives noise of its own.
     pub seed: u32,
     /// See [`Sampling`].
     pub sampling: Sampling,
+    /// See [`Sequence`].
+    pub sequence: Sequence,
 }
 
 impl Settings {
@@ -58,6 +75,7 @@ impl Default for Settings {
             max_bounces: 8,
             seed: 0,
             sampling: Sampling::Mis,
+            sequence: Sequence::Sobol,
         }
     }
 }

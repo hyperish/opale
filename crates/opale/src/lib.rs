@@ -60,6 +60,7 @@ mod probe;
 mod render;
 mod resident;
 mod scene;
+mod sequence;
 mod tracer;
 
 pub use adapter::{Adapter, AdapterInfo, AdapterRequest};
@@ -67,7 +68,7 @@ pub use engine::Engine;
 pub use error::Error;
 pub use math::{Transform, Vec3};
 pub use probe::Probe;
-pub use render::{Frame, Image, Job, Progress, RenderDesc, Sampling, Settings, View};
+pub use render::{Frame, Image, Job, Progress, RenderDesc, Sampling, Sequence, Settings, View};
 pub use scene::{
     Camera, Edit, Environment, EnvironmentImage, Extent, InstancesId, Light, LightId, MaterialId,
     Mesh, MeshId, OpenPbr, Scene, Version,

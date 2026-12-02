@@ -98,6 +98,18 @@ async fn the_webgpu_adapter_runs_the_traversal_kernel_and_matches_the_cpu() {
     }
 }
 
+/// The Sobol sequence is a port of `sobol_burley`, and must draw what the
+/// crate does, bit for bit.
+#[wasm_bindgen_test]
+async fn the_webgpu_adapter_draws_the_sobol_sequence_of_sobol_burley() {
+    let engine = engine().await;
+    let reference = |index, seed| sobol_burley::sample_4d(index, 0, seed);
+    engine
+        .probe_sequence(1 << 18, reference)
+        .await
+        .expect("the sequence must match the crate");
+}
+
 /// The vendor and architecture the browser reports, which wgpu leaves empty.
 async fn browser_gpu() -> String {
     let promise = js_sys::eval(
@@ -183,9 +195,19 @@ async fn time_of_a_frame_while_the_scene_changes() {
 async fn the_reference_scenes_render_in_the_browser() {
     let sink = IMAGE_SINK
         .expect("the images need somewhere to go: run python3 crates/opale/tests/browser/run.py");
-    let (samples, seed) = match IMAGE_ROLE {
-        Some("reference") => (checks::REFERENCE_SAMPLES, checks::REFERENCE_SEED),
-        _ => (checks::TEST_SAMPLES, checks::TEST_SEED),
+    // The committed reference images were drawn with independent random
+    // numbers, so that is what draws them again.
+    let (samples, seed, sequence) = match IMAGE_ROLE {
+        Some("reference") => (
+            checks::REFERENCE_SAMPLES,
+            checks::REFERENCE_SEED,
+            opale::Sequence::Random,
+        ),
+        _ => (
+            checks::TEST_SAMPLES,
+            checks::TEST_SEED,
+            opale::Sequence::default(),
+        ),
     };
     console_log!("images drawn by: {}", browser_gpu().await);
     for name in checks::REFERENCE_SCENES {
@@ -194,11 +216,12 @@ async fn the_reference_scenes_render_in_the_browser() {
         let started = js_sys::Date::now();
         let settings = opale::Settings {
             seed,
+            sequence,
             ..checks::exact()
         };
         let image = checks::render_reference(&engine, &scene, samples, settings).await;
         console_log!(
-            "{name}: {samples} samples, seed {seed}, {:.0} ms",
+            "{name}: {samples} samples, seed {seed}, {sequence:?}, {:.0} ms",
             js_sys::Date::now() - started
         );
         assert!(

@@ -59,7 +59,7 @@ let image = job.finish().await?; // 남은 샘플을 그린 선형 HDR 이미지
 - **AOV와 UV는 1단계에 없습니다.** 스케치의 `aovs`와 메시의 `uvs`는 2단계에서 넣습니다([구현 계획](05-implementation-plan.md)). 1단계의 `Image`는 선형 RGBA뿐입니다. 알파는 샘플이 있는 픽셀에서 1입니다.
 - **면광원**: `Light::area(origin, edge_u, edge_v, radiance)`는 평행사변형입니다. `edge_u × edge_v` 쪽으로만 빛을 내고, 뒷면은 빛을 내지도 반사하지도 않습니다.
 - **환경광**: `Environment::Uniform(radiance)`이거나 위도·경도 이미지(`Environment::image`)입니다.
-- **설정**: `Settings`는 최대 반사 횟수(`max_bounces`), 시드, 광원을 찾는 방식(`Sampling`)입니다. `max_bounces`의 기본값 8은 속도를 위한 근사로, 그보다 많이 반사해야 닿는 빛을 잃습니다. 검증 렌더는 상한인 64(`Settings::MAX_BOUNCES`)를 씁니다. 세 번 산란한 뒤부터는 실은 빛이 적은 경로를 확률로 끝내는데, 평균을 바꾸지 않아서 설정으로 두지 않았습니다. `Sampling::Light`와 `Sampling::Material`은 해석적 검증에서 세 방식이 같은 값으로 수렴하는지 보려고 둔 것입니다.
+- **설정**: `Settings`는 최대 반사 횟수(`max_bounces`), 시드, 광원을 찾는 방식(`Sampling`)입니다. `max_bounces`의 기본값 8은 속도를 위한 근사로, 그보다 많이 반사해야 닿는 빛을 잃습니다. 검증 렌더는 상한인 64(`Settings::MAX_BOUNCES`)를 씁니다. 세 번 산란한 뒤부터는 실은 빛이 적은 경로를 확률로 끝내는데, 평균을 바꾸지 않아서 설정으로 두지 않았습니다. `Sampling::Light`와 `Sampling::Material`은 해석적 검증에서 세 방식이 같은 값으로 수렴하는지 보려고 둔 것입니다. 샘플을 뽑는 수열(`Sequence`)도 고릅니다(제안, 2026-12-02). `Sequence::Sobol`은 화소마다 스크램블한 Sobol 수열이고 `Sequence::Random`은 독립 난수입니다. 둘은 같은 이미지로 수렴하고 잡음만 다릅니다. 기본값은 `Sequence::Sobol`입니다. 같은 조건에서 잰 결과([구현 계획](05-implementation-plan.md)의 "저불일치 수열")로 정했고, `Sequence::Random`은 비교와 검증에 씁니다.
 - **한도를 넘는 요청은 `Error::Limit`입니다.** 기준 경로는 저장 버퍼 바인딩 하나(128 MiB)에 들어가는 만큼만 받습니다. 이미지는 8,388,608픽셀까지, 환경 이미지는 2,097,152픽셀까지, `max_bounces`는 64까지입니다. 메시 전체의 삼각형과 BVH 노드, 인스턴스도 각각 바인딩 하나에 들어가야 합니다. 큰 장면을 여러 바인딩으로 나누는 것([아키텍처](02-architecture.md) §2)은 아직 구현하지 않았습니다.
 - **잘못된 값은 `Error::Invalid`입니다.** 인덱스가 범위를 벗어난 메시, 크기가 맞지 않는 법선이나 환경 이미지가 해당합니다. 없는 메시나 재질을 가리키는 인스턴스는 오류가 아니라 그려지지 않습니다.
 
