@@ -459,7 +459,7 @@ impl View {
         }
         let gpu = self.gpu.as_mut().expect("created above");
         if std::mem::take(&mut self.restart) {
-            gpu.target.clear();
+            // Sample 0 starts every pixel's sum again.
             self.samples = 0;
         }
         let total = u32::try_from(self.extent.pixels()).expect("checked by Target::new");

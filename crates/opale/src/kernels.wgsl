@@ -666,9 +666,14 @@ fn generate(@builtin(global_invocation_id) id: vec3<u32>) {
     queues.items[slot] = slot;
 }
 
+// Runs first in every segment, on every adapter. It sizes the segment's
+// dispatches where the device dispatches from a buffer, and empties the queue
+// that the segment fills: the batch is one pass, with no clear between
+// segments.
 @compute @workgroup_size(1)
 fn plan() {
     let count = atomicLoad(&queues.counts[segment.bounce & 1u]);
+    atomicStore(&queues.counts[(segment.bounce + 1u) & 1u], 0u);
     dispatch[0] = (count + GROUP - 1u) / GROUP;
     dispatch[1] = 1u;
     dispatch[2] = 1u;
@@ -952,7 +957,11 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let pixel = paths[slot].pixel;
-    var sum = accum[pixel];
+    // A render and a view that starts over both begin at sample 0, so the
+    // first sample of a pixel starts its sum and nothing clears the
+    // accumulation: the batch has no command outside its one pass.
+    let first = frame.sample_index + (frame.tile_start + slot) / total;
+    var sum = select(accum[pixel], vec4<f32>(0.0), first == 0u);
     for (var at = slot; at < frame.tile_count; at += total) {
         let radiance = paths[at].radiance;
         if finite(radiance) {
