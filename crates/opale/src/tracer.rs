@@ -84,7 +84,8 @@ pub(crate) struct Tracer {
 /// The kernels' source for one way of finding where rays hit.
 fn source(tracing: Tracing) -> &'static str {
     match tracing {
-        Tracing::Hardware => concat!(
+        // An engine reports `AnyRayQueries` as `Hardware`; it never gets here.
+        Tracing::Hardware | Tracing::AnyRayQueries => concat!(
             "enable wgpu_ray_query;\n",
             include_str!("kernels.wgsl"),
             include_str!("trace_hardware.wgsl"),

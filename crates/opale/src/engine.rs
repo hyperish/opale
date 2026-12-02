@@ -35,9 +35,9 @@ impl Engine {
     /// Opens the first adapter of the request that works.
     ///
     /// The device has the WebGPU default limits. With [`Tracing::Compute`],
-    /// or where the adapter offers no ray queries, it has no optional
-    /// features either, so a kernel that runs here runs on all four. With
-    /// [`Tracing::Hardware`] on an adapter that offers ray queries, it also
+    /// or where the adapter is no GPU that offers ray queries, it has no
+    /// optional features either, so a kernel that runs here runs on all four.
+    /// With [`Tracing::Hardware`] on a GPU that offers ray queries, it also
     /// has them and the acceleration structure limits `wgpu` guarantees for
     /// them. Only the limits of drawing, which the engine never uses, follow
     /// the adapter.
@@ -267,7 +267,8 @@ fn device_descriptor(limits: wgpu::Limits, hardware: bool) -> wgpu::DeviceDescri
     // is the caller's acknowledgement that experimental APIs may hold bugs
     // with undefined behaviour that otherwise safe calls can reach, and the
     // promise to report such bugs. The engine takes that only where the app
-    // asked for `Tracing::Hardware` (the default), and uses only what the
+    // asked for `Tracing::Hardware` (the default) on a GPU, or for the
+    // hidden `Tracing::AnyRayQueries` of the tests, and uses only what the
     // hardware path needs: triangle BLASes over its own buffers, whose sizes
     // it computes from the triangles it uploaded; one TLAS per scene version;
     // and ray queries on opaque geometry in compute kernels, which `naga`
@@ -311,9 +312,18 @@ async fn open(adapter: Adapter, tracing: Tracing) -> Result<Inner, String> {
             short.join(", ")
         ));
     }
-    // Hardware ray tracing where the adapter offers ray queries with the
-    // limits the engine asks for them, and the compute path elsewhere.
-    let hardware = tracing == Tracing::Hardware
+    // Hardware ray tracing where a GPU offers ray queries with the limits the
+    // engine asks for them, and the compute path elsewhere. On lavapipe
+    // (Mesa 25.2.8) ray queries made a frame 2 to 2.5 times as long as the
+    // compute path, and on arm64 its acceleration structure builds crash
+    // (docs/05-implementation-plan.md, "하드웨어 레이 트레이싱").
+    let on_the_cpu = info.device_type == wgpu::DeviceType::Cpu;
+    let wanted = match tracing {
+        Tracing::Hardware => !on_the_cpu,
+        Tracing::AnyRayQueries => true,
+        Tracing::Compute => false,
+    };
+    let hardware = wanted
         && found
             .features()
             .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)

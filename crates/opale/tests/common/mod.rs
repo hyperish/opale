@@ -249,7 +249,7 @@ pub fn drawing_limits_below_default(
     tracing: opale::Tracing,
 ) -> Vec<String> {
     let default = match tracing {
-        opale::Tracing::Hardware => {
+        opale::Tracing::Hardware | opale::Tracing::AnyRayQueries => {
             opale::wgpu::Limits::default().using_minimum_supported_acceleration_structure_values()
         }
         opale::Tracing::Compute => opale::wgpu::Limits::default(),
@@ -318,19 +318,23 @@ pub fn drawing_limits_below_default(
 /// The features a device has with `tracing`.
 pub fn features(tracing: opale::Tracing) -> opale::wgpu::Features {
     match tracing {
-        opale::Tracing::Hardware => opale::wgpu::Features::EXPERIMENTAL_RAY_QUERY,
+        opale::Tracing::Hardware | opale::Tracing::AnyRayQueries => {
+            opale::wgpu::Features::EXPERIMENTAL_RAY_QUERY
+        }
         opale::Tracing::Compute => opale::wgpu::Features::empty(),
     }
 }
 
 /// How the run asks to trace rays. `OPALE_TRACING` names it: `hardware`
-/// (the default) or `compute`.
+/// (the default), `compute`, or `ray-queries`, which takes ray queries on a
+/// CPU implementation as well.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn requested_tracing() -> opale::Tracing {
     match std::env::var("OPALE_TRACING").ok().as_deref() {
         None | Some("" | "hardware") => opale::Tracing::Hardware,
         Some("compute") => opale::Tracing::Compute,
-        Some(other) => panic!("OPALE_TRACING={other} is not hardware or compute"),
+        Some("ray-queries") => opale::Tracing::AnyRayQueries,
+        Some(other) => panic!("OPALE_TRACING={other} is not hardware, compute or ray-queries"),
     }
 }
 

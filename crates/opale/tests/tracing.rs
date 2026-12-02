@@ -1,8 +1,10 @@
 //! Hardware ray tracing against the compute path on the native adapters.
 //!
 //! `OPALE_ADAPTER` names the adapter the run must use, as in `adapters.rs`.
-//! Where the adapter offers no ray queries both engines take the compute
-//! path; `adapters.rs` checks that the run expected that.
+//! Where the engine takes no ray queries (an adapter without them, or one
+//! that runs on the CPU) both engines take the compute path; `adapters.rs`
+//! checks that the run expected that. `OPALE_TRACING=ray-queries` takes them
+//! on the CPU as well.
 #![cfg(not(target_arch = "wasm32"))]
 
 mod common;
@@ -70,7 +72,11 @@ fn a_light_below_a_light(engine: &Engine) -> (Version, Camera) {
 /// were 0.00000 to 0.00011 apart and two seeds 0.013 to 0.078.
 #[test]
 fn hardware_ray_tracing_draws_what_the_compute_path_draws() {
-    let hardware = native_engine_tracing(Tracing::Hardware);
+    // `OPALE_TRACING=ray-queries` takes ray queries on a CPU implementation.
+    let hardware = native_engine_tracing(match common::requested_tracing() {
+        Tracing::AnyRayQueries => Tracing::AnyRayQueries,
+        _ => Tracing::Hardware,
+    });
     let compute = native_engine_tracing(Tracing::Compute);
     println!("tracing: {:?}", hardware.adapter().tracing);
     let mut scenes: Vec<(&str, Version, Camera)> = checks::REFERENCE_SCENES

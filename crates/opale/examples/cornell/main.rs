@@ -196,7 +196,7 @@ mod native {
         let engine = block_on(Engine::new(request))?;
         let info = engine.adapter();
         let tracing_name = match info.tracing {
-            Tracing::Hardware => "hardware",
+            Tracing::Hardware | Tracing::AnyRayQueries => "hardware",
             Tracing::Compute => "compute",
         };
         eprintln!(

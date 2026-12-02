@@ -60,15 +60,26 @@ impl core::fmt::Display for Adapter {
 }
 
 /// How an [`Engine`](crate::Engine) finds where rays hit.
+// The hidden variant is a test hook that can be matched, not a stand-in for
+// `#[non_exhaustive]`.
+#[allow(clippy::manual_non_exhaustive)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Tracing {
-    /// The adapter's hardware ray tracing, where it offers ray queries, and
-    /// [`Tracing::Compute`] where it does not.
+    /// The adapter's hardware ray tracing, where a GPU offers ray queries,
+    /// and [`Tracing::Compute`] elsewhere. An API implemented on the CPU
+    /// (lavapipe, WARP, SwiftShader) takes the compute path even where it
+    /// offers ray queries: they run on the CPU there, and the compute path was
+    /// faster on lavapipe.
     #[default]
     Hardware,
     /// Compute kernels that walk the engine's own trees within the WebGPU
     /// default limits, on every adapter. It draws the reference images.
     Compute,
+    /// Ray queries wherever the adapter offers them, on the CPU as well. Only
+    /// for testing the ray query path on machines without a GPU; an engine
+    /// reports it as [`Tracing::Hardware`].
+    #[doc(hidden)]
+    AnyRayQueries,
 }
 
 /// Which adapters an [`Engine`](crate::Engine) may open, in order of preference.
