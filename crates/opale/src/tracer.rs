@@ -82,7 +82,9 @@ impl Tracer {
     pub fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("opale kernels"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("kernels.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("kernels.wgsl"), include_str!("sequence.wgsl")).into(),
+            ),
         });
         let kernels = KERNELS.map(|(entry_point, bindings)| {
             let entries: Vec<wgpu::BindGroupLayoutEntry> = bindings
