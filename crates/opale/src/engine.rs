@@ -269,13 +269,15 @@ fn device_descriptor(limits: wgpu::Limits, hardware: bool) -> wgpu::DeviceDescri
     // with undefined behaviour that otherwise safe calls can reach, and the
     // promise to report such bugs. The engine takes that only where the app
     // asked for `Tracing::Hardware` (the default) on a GPU, or on the CPU
-    // where the tests ask for it, and uses only what the
-    // hardware path needs: triangle BLASes over its own buffers, whose sizes
-    // it computes from the triangles it uploaded; one TLAS per scene version;
-    // and ray queries on opaque geometry in compute kernels, which `naga`
-    // validates. It uses no other experimental feature. The tests check the
-    // images against the compute path on every adapter that offers ray
-    // queries. `Tracing::Compute` never creates this token.
+    // where the tests ask for it, and uses only what the hardware path needs:
+    // triangle BLASes over its own buffers, whose sizes it computes from the
+    // triangles it uploaded; one TLAS per scene version; and ray queries on
+    // opaque geometry in compute kernels, which `naga` validates. It uses no
+    // other experimental feature. The tests compare the images with the
+    // compute path wherever the engine takes ray queries; as of 2026-12-02
+    // that has run on Metal (Apple M5 Pro) and, asked for by name, on x86-64
+    // lavapipe in CI, but on no Vulkan or D3D12 GPU. `Tracing::Compute` never
+    // creates this token.
     #[allow(unsafe_code)]
     let experimental = unsafe { wgpu::ExperimentalFeatures::enabled() };
     wgpu::DeviceDescriptor {
