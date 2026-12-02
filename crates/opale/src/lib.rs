@@ -63,7 +63,7 @@ mod scene;
 mod sequence;
 mod tracer;
 
-pub use adapter::{Adapter, AdapterInfo, AdapterRequest};
+pub use adapter::{Adapter, AdapterInfo, AdapterRequest, Tracing};
 pub use engine::Engine;
 pub use error::Error;
 pub use math::{Transform, Vec3};

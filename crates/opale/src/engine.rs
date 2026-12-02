@@ -1,6 +1,6 @@
 //! Opening an adapter and waiting on its GPU work.
 
-use crate::{Adapter, AdapterInfo, AdapterRequest, Error};
+use crate::{Adapter, AdapterInfo, AdapterRequest, Error, Tracing};
 use std::{
     future::Future,
     pin::Pin,
@@ -34,17 +34,22 @@ pub(crate) struct Inner {
 impl Engine {
     /// Opens the first adapter of the request that works.
     ///
-    /// The device has the WebGPU default limits and no optional features on
-    /// every adapter, so a kernel that runs here runs on all four. Only the
-    /// limits of drawing, which the engine never uses, follow the adapter.
+    /// The device has the WebGPU default limits. With [`Tracing::Compute`],
+    /// or where the adapter offers no ray queries, it has no optional
+    /// features either, so a kernel that runs here runs on all four. With
+    /// [`Tracing::Hardware`] on an adapter that offers ray queries, it also
+    /// has them and the acceleration structure limits `wgpu` guarantees for
+    /// them. Only the limits of drawing, which the engine never uses, follow
+    /// the adapter.
     ///
     /// # Errors
     ///
     /// [`Error::NoAdapter`] lists why each requested adapter was not opened.
     pub async fn new(request: impl Into<AdapterRequest>) -> Result<Self, Error> {
+        let request = request.into();
         let mut tried = Vec::new();
-        for adapter in request.into().order() {
-            match open(adapter).await {
+        for adapter in request.order() {
+            match open(adapter, request.wanted_tracing()).await {
                 Ok(inner) => {
                     return Ok(Self {
                         inner: Arc::new(inner),
@@ -72,6 +77,11 @@ impl Engine {
     /// not runs every kernel over the whole batch instead.
     pub(crate) fn indirect(&self) -> bool {
         self.inner.indirect
+    }
+
+    /// How the engine finds where rays hit.
+    pub(crate) fn tracing(&self) -> Tracing {
+        self.inner.info.tracing
     }
 
     /// The queue of [`Engine::device`].
@@ -172,6 +182,21 @@ impl Engine {
         Ok(bytes)
     }
 
+    /// Blocks until the GPU has run `submission`. Only hardware ray tracing,
+    /// which runs on the native adapters alone, needs it.
+    pub(crate) fn wait_for(&self, submission: wgpu::SubmissionIndex) -> Result<(), Error> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.device()
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: None,
+            })
+            .map_err(|error| Error::Device(error.to_string()))?;
+        #[cfg(target_arch = "wasm32")]
+        let _ = submission;
+        Ok(())
+    }
+
     /// Lets the device run callbacks. Browsers run them from their event loop.
     fn pump(&self) -> Result<(), Error> {
         #[cfg(not(target_arch = "wasm32"))]
@@ -226,7 +251,41 @@ fn instance_flags() -> wgpu::InstanceFlags {
     wgpu::InstanceFlags::default().difference(wgpu::InstanceFlags::DEBUG)
 }
 
-async fn open(adapter: Adapter) -> Result<Inner, String> {
+/// What the engine asks a device for. With `hardware`, the ray queries and
+/// the acceleration structure limits `wgpu` guarantees for them on top of
+/// `limits`.
+fn device_descriptor(limits: wgpu::Limits, hardware: bool) -> wgpu::DeviceDescriptor<'static> {
+    if !hardware {
+        return wgpu::DeviceDescriptor {
+            label: Some("opale"),
+            required_features: wgpu::Features::empty(),
+            required_limits: limits,
+            ..Default::default()
+        };
+    }
+    // SAFETY: `wgpu` 30.0.2 marks its ray queries experimental, and this token
+    // is the caller's acknowledgement that experimental APIs may hold bugs
+    // with undefined behaviour that otherwise safe calls can reach, and the
+    // promise to report such bugs. The engine takes that only where the app
+    // asked for `Tracing::Hardware` (the default), and uses only what the
+    // hardware path needs: triangle BLASes over its own buffers, whose sizes
+    // it computes from the triangles it uploaded; one TLAS per scene version;
+    // and ray queries on opaque geometry in compute kernels, which `naga`
+    // validates. It uses no other experimental feature. The tests check the
+    // images against the compute path on every adapter that offers ray
+    // queries. `Tracing::Compute` never creates this token.
+    #[allow(unsafe_code)]
+    let experimental = unsafe { wgpu::ExperimentalFeatures::enabled() };
+    wgpu::DeviceDescriptor {
+        label: Some("opale"),
+        required_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
+        required_limits: limits.using_minimum_supported_acceleration_structure_values(),
+        experimental_features: experimental,
+        ..Default::default()
+    }
+}
+
+async fn open(adapter: Adapter, tracing: Tracing) -> Result<Inner, String> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = adapter.backends();
     descriptor.flags = instance_flags();
@@ -252,13 +311,22 @@ async fn open(adapter: Adapter) -> Result<Inner, String> {
             short.join(", ")
         ));
     }
+    // Hardware ray tracing where the adapter offers ray queries with the
+    // limits the engine asks for them, and the compute path elsewhere.
+    let hardware = tracing == Tracing::Hardware
+        && found
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        && device_descriptor(limits.clone(), true)
+            .required_limits
+            .check_limits(&offered);
+    let tracing = if hardware {
+        Tracing::Hardware
+    } else {
+        Tracing::Compute
+    };
     let (device, queue) = found
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("opale"),
-            required_features: wgpu::Features::empty(),
-            required_limits: limits,
-            ..Default::default()
-        })
+        .request_device(&device_descriptor(limits, hardware))
         .await
         .map_err(|error| error.to_string())?;
     let lost = Arc::new(OnceLock::new());
@@ -291,6 +359,7 @@ async fn open(adapter: Adapter) -> Result<Inner, String> {
                 .collect::<Vec<_>>()
                 .join(" "),
             software: info.device_type == wgpu::DeviceType::Cpu,
+            tracing,
         },
     })
 }
