@@ -15,14 +15,37 @@ fn the_requested_adapter_opens_with_webgpu_default_limits() {
     let engine = engine();
     let info = engine.adapter();
     println!(
-        "adapter: {} | {} | {} | software: {}",
-        info.adapter, info.name, info.driver, info.software
+        "adapter: {} | {} | {} | software: {} | tracing: {:?}",
+        info.adapter, info.name, info.driver, info.software, info.tracing
     );
     println!(
         "limits of drawing below the default: {:?}",
-        common::drawing_limits_below_default(&engine.device().limits())
+        common::drawing_limits_below_default(&engine.device().limits(), info.tracing)
     );
-    assert_eq!(engine.device().features(), opale::wgpu::Features::empty());
+    assert_eq!(engine.device().features(), common::features(info.tracing));
+}
+
+/// The way the engine traces rays is the one the run expects.
+/// `OPALE_EXPECT_TRACING` names it, `hardware` or `compute`, and CI must name
+/// it, so an adapter that stops offering ray queries fails the job instead of
+/// passing on the other path.
+#[test]
+fn the_engine_traces_rays_the_way_the_run_expects() {
+    let tracing = engine().adapter().tracing;
+    println!("tracing: {tracing:?}");
+    let expected = match std::env::var("OPALE_EXPECT_TRACING").ok().as_deref() {
+        Some("hardware") => opale::Tracing::Hardware,
+        Some("compute") => opale::Tracing::Compute,
+        None | Some("") => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI must set OPALE_EXPECT_TRACING to hardware or compute"
+            );
+            return;
+        }
+        Some(other) => panic!("OPALE_EXPECT_TRACING={other} is not hardware or compute"),
+    };
+    assert_eq!(tracing, expected);
 }
 
 #[test]
