@@ -190,16 +190,20 @@ impl Engine {
             {
                 return Ok(resident);
             }
-            cache
-                .geometry
-                .upgrade()
-                .filter(|geometry| geometry.matches(data))
+            // The last geometry is this version's if the mesh table did not
+            // change, and otherwise lends the new one the BLASes of the
+            // meshes both have.
+            match cache.geometry.upgrade() {
+                Some(last) if last.matches(data) => (Some(last), None),
+                last => (None, last),
+            }
         };
+        let (geometry, last) = geometry;
         let built = self
             .checked(|| {
                 let geometry = match geometry {
                     Some(geometry) => geometry,
-                    None => Arc::new(Geometry::build(self, data)?),
+                    None => Arc::new(Geometry::build(self, data, last.as_deref())?),
                 };
                 Resident::build(self, version, geometry).map(Arc::new)
             })
