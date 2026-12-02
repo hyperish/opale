@@ -959,8 +959,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = paths[slot].pixel;
     // A render and a view that starts over both begin at sample 0, so the
     // first sample of a pixel starts its sum and nothing clears the
-    // accumulation: a clear before the batch's pass made a frame of a view
-    // 0.6 to 0.8 ms longer on an Apple M5 Pro (docs/05, "바운스의 고정 비용").
+    // accumulation: the batch has no command outside its one pass.
     let first = frame.sample_index + (frame.tile_start + slot) / total;
     var sum = select(accum[pixel], vec4<f32>(0.0), first == 0u);
     for (var at = slot; at < frame.tile_count; at += total) {
