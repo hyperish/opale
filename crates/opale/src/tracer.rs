@@ -1,10 +1,10 @@
 //! The path tracing pipelines and the GPU state of one render target.
 
 use crate::{
-    Engine, Error,
+    Engine, Error, Tracing,
     math::{cross, normalize, scale, sub},
     render::Settings,
-    resident::Resident,
+    resident::{Resident, Structure, Trees},
     scene::{Camera, Extent},
 };
 use bytemuck::{Pod, Zeroable};
@@ -25,7 +25,9 @@ const SCENE: u32 = 2;
 const PATHS: u32 = 3;
 const QUEUES: u32 = 4;
 const ACCUM: u32 = 5;
+/// The instance tree, or with hardware ray tracing the scene's TLAS.
 const TLAS: u32 = 6;
+/// The mesh trees. Hardware ray tracing has none.
 const BLAS: u32 = 7;
 const POSITIONS: u32 = 8;
 const NORMALS: u32 = 9;
@@ -76,32 +78,61 @@ struct Kernel {
 #[derive(Debug)]
 pub(crate) struct Tracer {
     kernels: [Kernel; 6],
+    tracing: Tracing,
+}
+
+/// The kernels' source for one way of finding where rays hit.
+fn source(tracing: Tracing) -> &'static str {
+    match tracing {
+        Tracing::Hardware => concat!(
+            "enable wgpu_ray_query;\n",
+            include_str!("kernels.wgsl"),
+            include_str!("trace_hardware.wgsl"),
+            include_str!("sequence.wgsl"),
+        ),
+        Tracing::Compute => concat!(
+            include_str!("kernels.wgsl"),
+            include_str!("trace_compute.wgsl"),
+            include_str!("sequence.wgsl"),
+        ),
+    }
+}
+
+/// The bindings `kernel` declares with `tracing`.
+fn bindings(kernel: &'static [u32], tracing: Tracing) -> impl Iterator<Item = u32> {
+    kernel
+        .iter()
+        .copied()
+        .filter(move |&binding| tracing == Tracing::Compute || binding != BLAS)
 }
 
 impl Tracer {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(device: &wgpu::Device, tracing: Tracing) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("opale kernels"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("kernels.wgsl"), include_str!("sequence.wgsl")).into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(source(tracing).into()),
         });
-        let kernels = KERNELS.map(|(entry_point, bindings)| {
-            let entries: Vec<wgpu::BindGroupLayoutEntry> = bindings
-                .iter()
-                .map(|&binding| wgpu::BindGroupLayoutEntry {
+        let kernels = KERNELS.map(|(entry_point, kernel)| {
+            let entries: Vec<wgpu::BindGroupLayoutEntry> = bindings(kernel, tracing)
+                .map(|binding| wgpu::BindGroupLayoutEntry {
                     binding,
                     visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: match binding {
-                            FRAME | SEGMENT | SCENE => wgpu::BufferBindingType::Uniform,
-                            PATHS | QUEUES | ACCUM | DISPATCH => {
-                                wgpu::BufferBindingType::Storage { read_only: false }
-                            }
-                            _ => wgpu::BufferBindingType::Storage { read_only: true },
-                        },
-                        has_dynamic_offset: binding == SEGMENT,
-                        min_binding_size: None,
+                    ty: if tracing == Tracing::Hardware && binding == TLAS {
+                        wgpu::BindingType::AccelerationStructure {
+                            vertex_return: false,
+                        }
+                    } else {
+                        wgpu::BindingType::Buffer {
+                            ty: match binding {
+                                FRAME | SEGMENT | SCENE => wgpu::BufferBindingType::Uniform,
+                                PATHS | QUEUES | ACCUM | DISPATCH => {
+                                    wgpu::BufferBindingType::Storage { read_only: false }
+                                }
+                                _ => wgpu::BufferBindingType::Storage { read_only: true },
+                            },
+                            has_dynamic_offset: binding == SEGMENT,
+                            min_binding_size: None,
+                        }
                     },
                     count: None,
                 })
@@ -125,7 +156,7 @@ impl Tracer {
             });
             Kernel { pipeline, layout }
         });
-        Self { kernels }
+        Self { kernels, tracing }
     }
 }
 
@@ -399,8 +430,6 @@ impl Target {
             PATHS => &self.paths,
             QUEUES => &self.queues,
             ACCUM => &self.accum,
-            TLAS => &scene.tlas,
-            BLAS => &scene.geometry.blas,
             POSITIONS => &scene.geometry.positions,
             NORMALS => &scene.geometry.normals,
             INSTANCES => &scene.instances,
@@ -408,18 +437,26 @@ impl Target {
             DISPATCH => &self.dispatch,
             _ => &scene.lights,
         };
+        let resource = |binding: u32| match (binding, &scene.structure, &scene.geometry.trees) {
+            (TLAS, Structure::Hardware(tlas), _) => {
+                wgpu::BindingResource::AccelerationStructure(tlas)
+            }
+            (TLAS, Structure::Compute(nodes), _) | (BLAS, _, Trees::Compute(nodes)) => {
+                nodes.as_entire_binding()
+            }
+            _ => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: buffer(binding),
+                offset: 0,
+                // One segment at a time; everything else whole.
+                size: (binding == SEGMENT).then_some(NonZeroU64::new(16).expect("16 > 0")),
+            }),
+        };
         let mut index = 0;
-        KERNELS.map(|(label, bindings)| {
-            let entries: Vec<wgpu::BindGroupEntry<'_>> = bindings
-                .iter()
-                .map(|&binding| wgpu::BindGroupEntry {
+        KERNELS.map(|(label, kernel)| {
+            let entries: Vec<wgpu::BindGroupEntry<'_>> = bindings(kernel, tracer.tracing)
+                .map(|binding| wgpu::BindGroupEntry {
                     binding,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: buffer(binding),
-                        offset: 0,
-                        // One segment at a time; everything else whole.
-                        size: (binding == SEGMENT).then_some(NonZeroU64::new(16).expect("16 > 0")),
-                    }),
+                    resource: resource(binding),
                 })
                 .collect();
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -444,9 +481,21 @@ mod tests {
 
     #[test]
     fn no_kernel_binds_more_than_eight_storage_buffers() {
-        for (name, bindings) in KERNELS {
-            let storage = bindings.iter().filter(|&&binding| binding >= PATHS).count();
+        for (name, kernel) in KERNELS {
+            let storage = bindings(kernel, Tracing::Compute)
+                .filter(|&binding| binding >= PATHS)
+                .count();
             assert!(storage <= 8, "{name} binds {storage} storage buffers");
+        }
+    }
+
+    #[test]
+    fn hardware_ray_tracing_binds_the_tlas_in_place_of_both_trees() {
+        for (name, kernel) in KERNELS {
+            let compute: Vec<u32> = bindings(kernel, Tracing::Compute).collect();
+            let hardware: Vec<u32> = bindings(kernel, Tracing::Hardware).collect();
+            let expected: Vec<u32> = compute.iter().copied().filter(|&b| b != BLAS).collect();
+            assert_eq!(hardware, expected, "{name}");
         }
     }
 }

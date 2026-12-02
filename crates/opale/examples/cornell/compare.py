@@ -4,8 +4,9 @@
   python3 crates/opale/examples/cornell/compare.py sweep    # 1..1024 spp x 5 seeds, 8 bounces, timed
   python3 crates/opale/examples/cornell/compare.py table    # FLIP against the common reference, time to a target
 
-`opale` renders with opale's default sequence and `opale-random` with independent random numbers
-(`--sequence random`); the converged opale renders use the default.
+`opale` renders with opale's defaults: the Sobol sequence, and the adapter's hardware ray tracing where it offers
+ray queries. `opale-compute` takes the WebGPU fallback (`--tracing compute`), and `opale-random` independent random
+numbers (`--sequence random`). The converged opale renders use the defaults.
 
 Needs, besides `cargo build --release -p opale --example cornell`:
 - BLENDER: the Blender executable (tested with 5.3.0, macOS arm64).
@@ -46,6 +47,7 @@ REF_SPP, REF_SEEDS, REF_BOUNCES, BOUNCES = 4096, [101, 102], 64, 8
 # name: (renderer, options); the converged renders come from the first configuration of each renderer.
 CONFIGS = {
     "opale": ("opale", {}),
+    "opale-compute": ("opale", {"tracing": "compute"}),
     "opale-random": ("opale", {"sequence": "random"}),
     "cycles-metalrt": ("cycles", {"metalrt": "ON"}),
     "cycles-bvh2": ("cycles", {"metalrt": "OFF"}),
@@ -73,11 +75,13 @@ def read_pfm(path):
     return data[:at], pixels
 
 
-def run_opale(out, jobs, bounces, sequence):
+def run_opale(out, jobs, bounces, sequence, tracing):
     cmd = [OPALE, "render", "--out", out, "--width", str(W), "--height", str(H), "--bounces", str(bounces),
            "--jobs", ",".join(f"{s}:{d}" for s, d in jobs)]
     if sequence:
         cmd += ["--sequence", sequence]
+    if tracing:
+        cmd += ["--tracing", tracing]
     subprocess.run(cmd, check=True, env=env())
     for spp, seed in jobs:
         path = os.path.join(out, f"opale-{spp}-{seed}.json")
@@ -144,7 +148,7 @@ def render(config, jobs, bounces, out):
     os.makedirs(out, exist_ok=True)
     kind, opts = CONFIGS[config]
     if kind == "opale":
-        run_opale(out, jobs, bounces, opts.get("sequence"))
+        run_opale(out, jobs, bounces, opts.get("sequence"), opts.get("tracing"))
     elif kind == "cycles":
         run_cycles(out, jobs, bounces, opts["metalrt"])
     else:

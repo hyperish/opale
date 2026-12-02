@@ -59,12 +59,23 @@ jobs:
         include:
           - runner: ubuntu-24.04
             label: ""
+            ray_queries: true
+          # lavapipe on arm64 (Mesa 25.2.8) crashes while it builds an
+          # acceleration structure, also in a program with nothing of opale's
+          # but one triangle. See "하드웨어 레이 트레이싱" in
+          # docs/05-implementation-plan.md.
           - runner: ubuntu-24.04-arm
             label: " arm64"
+            ray_queries: false
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
       OPALE_ADAPTER: vulkan
+      # Which path the engine takes on this adapter: `hardware` on a GPU that
+      # offers ray queries, `compute` elsewhere. A job that gets the other one
+      # fails (tests/adapters.rs). lavapipe runs on the CPU, so the engine
+      # takes the compute path there even though it offers ray queries.
+      OPALE_EXPECT_TRACING: compute
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -74,6 +85,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
       - name: Run the tests on Vulkan
+        run: cargo test --workspace --locked -- --nocapture --test-threads=1
+      # No GPU here: the ray query path runs on lavapipe's, asked for by
+      # name, so that the Vulkan ray queries are tested somewhere.
+      - name: Run the tests on Vulkan with lavapipe's ray queries
+        if: matrix.ray_queries
+        env:
+          OPALE_TRACING: ray-queries
+          OPALE_EXPECT_TRACING: hardware
         run: cargo test --workspace --locked -- --nocapture --test-threads=1
       - name: Draw the largest scene on Vulkan
         run: cargo test -p opale --locked --test render -- --ignored --nocapture the_largest_scene_fits_one_binding
@@ -108,6 +127,8 @@ jobs:
     timeout-minutes: 30
     env:
       OPALE_ADAPTER: d3d12
+      # WARP offers no ray queries (2026-12-02).
+      OPALE_EXPECT_TRACING: compute
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -153,6 +174,9 @@ jobs:
     timeout-minutes: 30
     env:
       OPALE_ADAPTER: metal
+      # The runner's "Apple Paravirtual device" offers no ray queries
+      # (2026-12-02), so Metal's hardware path is not tested here.
+      OPALE_EXPECT_TRACING: compute
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -196,6 +220,9 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER: xcrun simctl spawn booted
           SIMCTL_CHILD_OPALE_ADAPTER: metal
+          # The simulator's GPU offers no ray queries (2026-12-02).
+          SIMCTL_CHILD_OPALE_EXPECT_TRACING: compute
+          SIMCTL_CHILD_CI: "true"
         run: cargo test -p opale --lib --tests --locked --target aarch64-apple-ios-sim -- --nocapture --test-threads=1
 
   android:
@@ -204,6 +231,8 @@ jobs:
     timeout-minutes: 45
     env:
       NDK_VERSION: 27.2.12479018
+      # The emulator offers no ray queries (2026-12-02).
+      OPALE_EXPECT_TRACING: compute
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

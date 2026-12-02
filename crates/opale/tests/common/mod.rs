@@ -241,10 +241,19 @@ pub fn to_srgb8(image: &Image) -> Vec<u8> {
 
 /// Checks the limits of an engine's device and returns the limits of drawing
 /// that are below the WebGPU default. Every limit the kernels rely on must be
-/// exactly the default; the engine never draws, so it takes the limits of
-/// drawing as the adapter offers them.
-pub fn drawing_limits_below_default(limits: &opale::wgpu::Limits) -> Vec<String> {
-    let default = opale::wgpu::Limits::default();
+/// exactly the default, and with hardware ray tracing the acceleration
+/// structure limits `wgpu` guarantees for ray queries; the engine never
+/// draws, so it takes the limits of drawing as the adapter offers them.
+pub fn drawing_limits_below_default(
+    limits: &opale::wgpu::Limits,
+    tracing: opale::Tracing,
+) -> Vec<String> {
+    let default = match tracing {
+        opale::Tracing::Hardware => {
+            opale::wgpu::Limits::default().using_minimum_supported_acceleration_structure_values()
+        }
+        opale::Tracing::Compute => opale::wgpu::Limits::default(),
+    };
     let drawing = [
         (
             "max_vertex_buffers",
@@ -306,11 +315,44 @@ pub fn drawing_limits_below_default(limits: &opale::wgpu::Limits) -> Vec<String>
         .collect()
 }
 
-/// Opens the adapter the run must use. `OPALE_ADAPTER` names it: `vulkan`,
-/// `d3d12` or `metal`. Without it the platform default is used. A missing
-/// adapter fails the test; it is never skipped.
+/// The features a device has with `tracing`.
+pub fn features(tracing: opale::Tracing) -> opale::wgpu::Features {
+    match tracing {
+        opale::Tracing::Hardware => opale::wgpu::Features::EXPERIMENTAL_RAY_QUERY,
+        opale::Tracing::Compute => opale::wgpu::Features::empty(),
+    }
+}
+
+/// How the run asks to trace rays. `OPALE_TRACING` names it: `hardware`
+/// (the default), `compute`, or `ray-queries`, which is `hardware` that takes
+/// ray queries on an API implemented on the CPU as well.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn requested_tracing() -> opale::Tracing {
+    match std::env::var("OPALE_TRACING").ok().as_deref() {
+        None | Some("" | "hardware" | "ray-queries") => opale::Tracing::Hardware,
+        Some("compute") => opale::Tracing::Compute,
+        Some(other) => panic!("OPALE_TRACING={other} is not hardware, compute or ray-queries"),
+    }
+}
+
+/// Whether `OPALE_TRACING=ray-queries` asks for ray queries on the CPU.
+#[cfg(not(target_arch = "wasm32"))]
+fn ray_queries_on_the_cpu() -> bool {
+    std::env::var("OPALE_TRACING").ok().as_deref() == Some("ray-queries")
+}
+
+/// Opens the adapter the run must use, tracing as `OPALE_TRACING` asks.
+/// `OPALE_ADAPTER` names the adapter: `vulkan`, `d3d12` or `metal`. Without
+/// it the platform default is used. A missing adapter fails the test; it is
+/// never skipped.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn native_engine() -> opale::Engine {
+    native_engine_tracing(requested_tracing())
+}
+
+/// Opens the adapter the run must use, asking for `tracing`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn native_engine_tracing(tracing: opale::Tracing) -> opale::Engine {
     use opale::Adapter;
     let adapter = match std::env::var("OPALE_ADAPTER").ok().as_deref() {
         None | Some("") => Adapter::platform_default(),
@@ -319,9 +361,16 @@ pub fn native_engine() -> opale::Engine {
         Some("metal") => Adapter::Metal,
         Some(other) => panic!("OPALE_ADAPTER={other} is not vulkan, d3d12 or metal"),
     };
-    let engine = pollster::block_on(opale::Engine::new(adapter))
+    let mut request = opale::AdapterRequest::from(adapter).tracing(tracing);
+    if ray_queries_on_the_cpu() {
+        request = request.ray_queries_on_the_cpu();
+    }
+    let engine = pollster::block_on(opale::Engine::new(request))
         .unwrap_or_else(|error| panic!("the {adapter} adapter must open: {error}"));
     assert_eq!(engine.adapter().adapter, adapter);
+    if tracing == opale::Tracing::Compute {
+        assert_eq!(engine.adapter().tracing, opale::Tracing::Compute);
+    }
     engine
 }
 

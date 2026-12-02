@@ -14,4 +14,8 @@ adb shell "mkdir -p $remote/references"
 adb push "$program" "$remote/test" >/dev/null
 adb push "$ANDROID_LIBCXX" "$remote/" >/dev/null
 adb push "$here"/../references/*.pfm "$remote/references/" >/dev/null
-adb shell "cd $remote && chmod 755 test && LD_LIBRARY_PATH=$remote OPALE_ADAPTER=vulkan OPALE_REFERENCES=$remote/references ./test $*"
+# The device has none of the runner's environment; these two say which path
+# the engine must take (tests/adapters.rs).
+expect="${OPALE_EXPECT_TRACING:+OPALE_EXPECT_TRACING=$OPALE_EXPECT_TRACING}"
+ci="${CI:+CI=$CI}"
+adb shell "cd $remote && chmod 755 test && LD_LIBRARY_PATH=$remote OPALE_ADAPTER=vulkan OPALE_REFERENCES=$remote/references $ci $expect ./test $*"

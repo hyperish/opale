@@ -76,8 +76,10 @@ async fn the_webgpu_adapter_opens_with_default_limits() {
     );
     console_log!(
         "limits of drawing below the default: {:?}",
-        common::drawing_limits_below_default(&engine.device().limits())
+        common::drawing_limits_below_default(&engine.device().limits(), info.tracing)
     );
+    // A browser offers no ray queries, so the engine takes the compute path.
+    assert_eq!(info.tracing, opale::Tracing::Compute);
     assert_eq!(engine.device().features(), opale::wgpu::Features::empty());
 }
 

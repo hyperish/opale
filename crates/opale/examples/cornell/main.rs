@@ -10,6 +10,8 @@
 //! ```sh
 //! # Renders, timed after a warm-up; one PFM and one JSON line per job.
 //! # `--sequence` is `sobol` or `random`, by default `Settings::default()`'s.
+//! # `--tracing` is `hardware` (the default: the adapter's ray tracing where
+//! # it offers ray queries) or `compute` (the WebGPU fallback everywhere).
 //! cargo run --release -p opale --example cornell -- render \
 //!     --out DIR --width 1280 --height 720 --bounces 8 --jobs 1:1,2:1,4:1
 //! # The mean FLIP error of each test image against a reference.
@@ -34,8 +36,8 @@ fn main() {}
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use opale::{
-        Adapter, Camera, Engine, Extent, Image, Light, Mesh, OpenPbr, RenderDesc, Sequence,
-        Settings, Transform, Version,
+        Adapter, AdapterRequest, Camera, Engine, Extent, Image, Light, Mesh, OpenPbr, RenderDesc,
+        Sequence, Settings, Tracing, Transform, Version,
     };
     use pollster::block_on;
     use std::path::PathBuf;
@@ -50,7 +52,8 @@ mod native {
             Some("flip") => flip(&args[1..]),
             _ => Err(
                 "usage: cornell render --out DIR [--width W] [--height H] [--bounces N] \
-                      [--sequence sobol|random] --jobs SPP:SEED,... | \
+                      [--sequence sobol|random] [--tracing hardware|compute] \
+                      --jobs SPP:SEED,... | \
                       cornell flip REF.pfm TEST.pfm..."
                     .into(),
             ),
@@ -182,10 +185,23 @@ mod native {
             .collect::<Fallible<_>>()?;
         std::fs::create_dir_all(&out)?;
 
-        let engine = block_on(Engine::new(Adapter::platform_default()))?;
+        let tracing = match flag(args, "--tracing") {
+            None | Some("hardware") => Tracing::Hardware,
+            Some("compute") => Tracing::Compute,
+            Some(other) => {
+                return Err(format!("--tracing is hardware or compute, not {other}").into());
+            }
+        };
+        let request = AdapterRequest::from(Adapter::platform_default()).tracing(tracing);
+        let engine = block_on(Engine::new(request))?;
         let info = engine.adapter();
+        let tracing_name = match info.tracing {
+            Tracing::Hardware => "hardware",
+            Tracing::Compute => "compute",
+        };
         eprintln!(
-            "cornell: {} {} ({}), {width}x{height}, {bounces} bounces, {sequence_name}",
+            "cornell: {} {} ({}), {width}x{height}, {bounces} bounces, {sequence_name}, \
+             {tracing_name} tracing",
             info.adapter, info.name, info.driver
         );
         let version = scene(&engine)?;
@@ -222,7 +238,8 @@ mod native {
             std::fs::write(out.join(format!("{name}.pfm")), to_pfm(&image))?;
             let line = format!(
                 "{{\"spp\":{spp},\"seed\":{seed},\"bounces\":{bounces},\"width\":{width},\
-                 \"height\":{height},\"sequence\":\"{sequence_name}\",\"sampling_ms\":{:.3},\
+                 \"height\":{height},\"sequence\":\"{sequence_name}\",\
+                 \"tracing\":\"{tracing_name}\",\"sampling_ms\":{:.3},\
                  \"readback_ms\":{:.3},\"adapter\":\"{}\"}}",
                 sampling.as_secs_f64() * 1e3,
                 readback.as_secs_f64() * 1e3,

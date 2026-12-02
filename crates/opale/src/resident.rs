@@ -3,9 +3,14 @@
 //! [`Geometry`] holds the mesh trees and triangles and is shared by every
 //! version with the same mesh table. A [`Resident`] adds what a version has
 //! of its own: instances with their tree, materials and lights.
+//!
+//! With hardware ray tracing the trees are the adapter's acceleration
+//! structures: a BLAS for each mesh, built from the mesh's run of the
+//! triangle table, and a TLAS for each version. Without it they are the
+//! engine's own BVHs, which the compute kernels walk.
 
 use crate::{
-    Engine, Error,
+    Adapter, Engine, Error, Tracing,
     bvh::{Aabb, Bvh, Node},
     math::{Transform, Vec3, add, cross, dot, length, normalize, scale, sub},
     scene::{Environment, Light, MeshData, MeshId, OpenPbr, SceneData, Version},
@@ -29,7 +34,8 @@ struct Instance {
     material: u32,
     /// Light index + 1, or 0 for a surface.
     light: u32,
-    pad: u32,
+    /// The mesh's first triangle in the triangle table.
+    first: u32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -69,8 +75,33 @@ const ENV_IMAGE: u32 = 2;
 /// Where one mesh sits in the shared buffers.
 #[derive(Debug, Clone, Copy)]
 struct Slot {
+    /// Its tree's root node, on the compute path.
     root: u32,
+    /// Its first triangle in the triangle table.
+    first: u32,
+    /// How many triangles it has.
+    count: u32,
     bounds: Aabb,
+    /// Its BLAS in [`Trees::Hardware`], unless it has no triangles.
+    blas: Option<usize>,
+}
+
+/// The mesh trees of one mesh table.
+#[derive(Debug)]
+pub(crate) enum Trees {
+    /// Every mesh's BVH nodes, for the compute kernels.
+    Compute(wgpu::Buffer),
+    /// A BLAS for each mesh with triangles.
+    Hardware(Vec<wgpu::Blas>),
+}
+
+/// The instance tree of one scene version.
+#[derive(Debug)]
+pub(crate) enum Structure {
+    /// The BVH nodes over the instances, for the compute kernels.
+    Compute(wgpu::Buffer),
+    /// The TLAS.
+    Hardware(wgpu::Tlas),
 }
 
 /// Mesh trees and triangles for one mesh table.
@@ -80,7 +111,7 @@ pub(crate) struct Geometry {
     slots: BTreeMap<MeshId, Slot>,
     /// A unit square in the XY plane, which every area light instances.
     quad: Slot,
-    pub blas: wgpu::Buffer,
+    pub trees: Trees,
     pub positions: wgpu::Buffer,
     pub normals: wgpu::Buffer,
 }
@@ -92,44 +123,62 @@ impl Geometry {
     }
 
     pub fn build(engine: &Engine, data: &SceneData) -> Result<Self, Error> {
+        let hardware = engine.tracing() == Tracing::Hardware;
         let mut nodes: Vec<Node> = Vec::new();
         let mut positions: Vec<Triangle> = Vec::new();
         let mut normals: Vec<Triangle> = Vec::new();
-        let mut append = |corners: &[Vec3], shading: &[Vec3], indices: &[u32], bvh: &Bvh| {
-            let node_base = count(nodes.len());
-            let triangle_base = count(positions.len());
-            nodes.extend(bvh.nodes.iter().map(|node| Node {
-                first: node.first
-                    + if node.count == 0 {
-                        node_base
-                    } else {
-                        triangle_base
-                    },
-                ..*node
-            }));
-            for &triangle in &bvh.order {
-                let at = triangle as usize * 3;
-                let index = [indices[at], indices[at + 1], indices[at + 2]].map(|i| i as usize);
-                let [a, b, c] = index.map(|i| corners[i]);
-                positions.push(Triangle([a, b, c].map(|p| [p[0], p[1], p[2], 0.0])));
-                let flat = normalize(cross(sub(b, a), sub(c, a)));
-                normals.push(Triangle(index.map(|i| {
-                    let n = shading.get(i).copied().unwrap_or(flat);
-                    [n[0], n[1], n[2], 0.0]
-                })));
-            }
-            Slot {
-                root: node_base,
-                bounds: Aabb::of(corners),
-            }
-        };
+        // A mesh's triangles go in its tree's order on the compute path, and
+        // in their own order with hardware ray tracing, which has no tree.
+        let mut append =
+            |corners: &[Vec3], shading: &[Vec3], indices: &[u32], bvh: Option<&Bvh>| {
+                let node_base = count(nodes.len());
+                let triangle_base = count(positions.len());
+                let identity: Vec<u32>;
+                let order = match bvh {
+                    Some(bvh) => {
+                        nodes.extend(bvh.nodes.iter().map(|node| Node {
+                            first: node.first
+                                + if node.count == 0 {
+                                    node_base
+                                } else {
+                                    triangle_base
+                                },
+                            ..*node
+                        }));
+                        &bvh.order
+                    }
+                    None => {
+                        identity = (0..count(indices.len() / 3)).collect();
+                        &identity
+                    }
+                };
+                for &triangle in order {
+                    let at = triangle as usize * 3;
+                    let index = [indices[at], indices[at + 1], indices[at + 2]].map(|i| i as usize);
+                    let [a, b, c] = index.map(|i| corners[i]);
+                    positions.push(Triangle([a, b, c].map(|p| [p[0], p[1], p[2], 0.0])));
+                    let flat = normalize(cross(sub(b, a), sub(c, a)));
+                    normals.push(Triangle(index.map(|i| {
+                        let n = shading.get(i).copied().unwrap_or(flat);
+                        [n[0], n[1], n[2], 0.0]
+                    })));
+                }
+                Slot {
+                    root: node_base,
+                    first: triangle_base,
+                    count: count(positions.len()) - triangle_base,
+                    bounds: Aabb::of(corners),
+                    blas: None,
+                }
+            };
 
         let mut slots = BTreeMap::new();
         for (&id, data) in data.meshes.iter() {
             let mesh = &data.mesh;
-            let bvh = data
-                .bvh
-                .get_or_init(|| tree(&mesh.positions, &mesh.indices));
+            let bvh = (!hardware).then(|| {
+                data.bvh
+                    .get_or_init(|| tree(&mesh.positions, &mesh.indices))
+            });
             slots.insert(
                 id,
                 append(&mesh.positions, &mesh.normals, &mesh.indices, bvh),
@@ -137,17 +186,110 @@ impl Geometry {
         }
         let corners = [[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
         let indices = [0, 1, 2, 0, 2, 3];
-        let quad = append(&corners, &[], &indices, &tree(&corners, &indices));
+        let quad_tree = tree(&corners, &indices);
+        let mut quad = append(&corners, &[], &indices, (!hardware).then_some(&quad_tree));
+
+        let triangles = bytemuck::cast_slice(&positions);
+        let (positions, trees) = if hardware {
+            let positions = storage_for(
+                engine,
+                "opale positions",
+                triangles,
+                wgpu::BufferUsages::BLAS_INPUT,
+            )?;
+            let blases = build_blases(engine, &positions, slots.values_mut().chain([&mut quad]))?;
+            (positions, Trees::Hardware(blases))
+        } else {
+            let positions = storage(engine, "opale positions", triangles)?;
+            let nodes = storage(engine, "opale mesh trees", bytemuck::cast_slice(&nodes))?;
+            (positions, Trees::Compute(nodes))
+        };
 
         Ok(Self {
             meshes: data.meshes.clone(),
             slots,
             quad,
-            blas: storage(engine, "opale mesh trees", bytemuck::cast_slice(&nodes))?,
-            positions: storage(engine, "opale positions", bytemuck::cast_slice(&positions))?,
+            trees,
+            positions,
             normals: storage(engine, "opale normals", bytemuck::cast_slice(&normals))?,
         })
     }
+}
+
+/// The bytes of one corner in the triangle table: three coordinates and a
+/// fourth that only pads.
+const CORNER_STRIDE: wgpu::BufferAddress = 16;
+
+/// Waits for a submission that builds acceleration structures, on Metal.
+///
+/// A TLAS on Metal names its BLASes by resource ID, and Metal orders work
+/// only by the resources an encoder binds, so nothing makes a TLAS build or
+/// a kernel that walks the TLAS wait for the BLAS builds. `wgpu-hal` 30.0.2
+/// leaves the barrier that would (`place_acceleration_structure_barrier` in
+/// `metal/command.rs`) empty. Without this wait, renders that followed a
+/// build on this machine (Apple M5 Pro) missed every instance but the first
+/// in some renders and not in others, and Metal's API validation, which
+/// slows the GPU down, hid it. The Vulkan and Direct3D 12 backends place the
+/// barrier.
+fn settle_builds(engine: &Engine, submission: wgpu::SubmissionIndex) -> Result<(), Error> {
+    if engine.adapter().adapter == Adapter::Metal {
+        engine.wait_for(submission)?;
+    }
+    Ok(())
+}
+
+/// Builds a BLAS for each slot with triangles from its run of `positions`,
+/// records it in the slot, and submits the builds.
+fn build_blases<'a>(
+    engine: &Engine,
+    positions: &wgpu::Buffer,
+    slots: impl Iterator<Item = &'a mut Slot>,
+) -> Result<Vec<wgpu::Blas>, Error> {
+    let device = engine.device();
+    let mut blases = Vec::new();
+    let mut runs = Vec::new();
+    for slot in slots.filter(|slot| slot.count > 0) {
+        let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+            vertex_format: wgpu::VertexFormat::Float32x3,
+            vertex_count: slot.count * 3,
+            index_format: None,
+            index_count: None,
+            flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+        };
+        blases.push(device.create_blas(
+            &wgpu::CreateBlasDescriptor {
+                label: Some("opale mesh"),
+                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            },
+            wgpu::BlasGeometrySizeDescriptors::Triangles {
+                descriptors: vec![size.clone()],
+            },
+        ));
+        slot.blas = Some(blases.len() - 1);
+        runs.push((size, slot.first * 3));
+    }
+    let entries: Vec<wgpu::BlasBuildEntry<'_>> = blases
+        .iter()
+        .zip(&runs)
+        .map(|(blas, (size, first_vertex))| wgpu::BlasBuildEntry {
+            blas,
+            geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                size,
+                vertex_buffer: positions,
+                first_vertex: *first_vertex,
+                vertex_stride: CORNER_STRIDE,
+                index_buffer: None,
+                first_index: None,
+                transform_buffer: None,
+                transform_buffer_offset: None,
+            }]),
+        })
+        .collect();
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.build_acceleration_structures(&entries, std::iter::empty());
+    settle_builds(engine, engine.queue().submit([encoder.finish()]))?;
+    Ok(blases)
 }
 
 fn tree(positions: &[Vec3], indices: &[u32]) -> Bvh {
@@ -165,7 +307,7 @@ pub(crate) struct Resident {
     /// are the same commit of the same scene, whichever engine made them.
     pub version: Version,
     pub geometry: Arc<Geometry>,
-    pub tlas: wgpu::Buffer,
+    pub structure: Structure,
     pub instances: wgpu::Buffer,
     pub materials: wgpu::Buffer,
     pub lights: wgpu::Buffer,
@@ -188,6 +330,9 @@ impl Resident {
 
         let mut instances: Vec<Instance> = Vec::new();
         let mut bounds: Vec<Aabb> = Vec::new();
+        // What a TLAS instance needs besides the record: the mesh's BLAS and
+        // the object-to-world transform.
+        let mut placed: Vec<(Option<usize>, Transform)> = Vec::new();
         let mut place = |transform: Transform, slot: Slot, material: u32, light: u32| {
             // A transform that flattens space has no surface to hit.
             let Some(inverse) = transform.inverse() else {
@@ -207,12 +352,13 @@ impl Resident {
                 })
                 .collect();
             bounds.push(Aabb::of(&corners));
+            placed.push((slot.blas, transform));
             instances.push(Instance {
                 to_object: inverse.0,
                 root: slot.root,
                 material,
                 light,
-                pad: 0,
+                first: slot.first,
             });
             true
         };
@@ -301,12 +447,25 @@ impl Resident {
             (false, _) => 0.0,
         };
 
-        let tree = Bvh::build(&bounds, 1);
-        let mut ordered: Vec<Instance> = tree
-            .order
-            .iter()
-            .map(|&index| instances[index as usize])
-            .collect();
+        let structure;
+        let mut ordered: Vec<Instance> = match &geometry.trees {
+            Trees::Compute(_) => {
+                let tree = Bvh::build(&bounds, 1);
+                structure = Structure::Compute(storage(
+                    engine,
+                    "opale instance tree",
+                    bytemuck::cast_slice(&tree.nodes),
+                )?);
+                tree.order
+                    .iter()
+                    .map(|&index| instances[index as usize])
+                    .collect()
+            }
+            Trees::Hardware(blases) => {
+                structure = Structure::Hardware(build_tlas(engine, blases, &placed)?);
+                instances
+            }
+        };
         // Bindings may not be empty.
         if ordered.is_empty() {
             ordered.push(Instance::zeroed());
@@ -318,11 +477,7 @@ impl Resident {
 
         Ok(Self {
             version: version.clone(),
-            tlas: storage(
-                engine,
-                "opale instance tree",
-                bytemuck::cast_slice(&tree.nodes),
-            )?,
+            structure,
             instances: storage(engine, "opale instances", bytemuck::cast_slice(&ordered))?,
             materials: storage(engine, "opale materials", bytemuck::cast_slice(&materials))?,
             lights: storage(engine, "opale lights", bytemuck::cast_slice(&lights))?,
@@ -336,18 +491,63 @@ impl Resident {
     }
 }
 
+/// Builds the TLAS of a version and submits the build. Instance `i` carries
+/// `i` as its custom data, the index of its record in the instance table, and
+/// an instance whose mesh has no triangles has no TLAS instance. The custom
+/// data has 24 bits; the instance table's binding holds fewer records than
+/// that (2^21 of 64 bytes).
+fn build_tlas(
+    engine: &Engine,
+    blases: &[wgpu::Blas],
+    placed: &[(Option<usize>, Transform)],
+) -> Result<wgpu::Tlas, Error> {
+    let device = engine.device();
+    let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
+        label: Some("opale instances"),
+        max_instances: count(placed.len().max(1)),
+        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+    });
+    for (index, (blas, transform)) in placed.iter().enumerate() {
+        if let Some(blas) = blas {
+            let rows = transform.0;
+            let flat = [rows[0], rows[1], rows[2]].concat();
+            tlas[index] = Some(wgpu::TlasInstance::new(
+                &blases[*blas],
+                flat.try_into().expect("three rows of four"),
+                count(index),
+                0xff,
+            ));
+        }
+    }
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.build_acceleration_structures(std::iter::empty(), [&tlas]);
+    settle_builds(engine, engine.queue().submit([encoder.finish()]))?;
+    Ok(tlas)
+}
+
 fn count(length: usize) -> u32 {
     u32::try_from(length).expect("the binding limit keeps counts below 2^32")
 }
 
 fn storage(engine: &Engine, label: &'static str, bytes: &[u8]) -> Result<wgpu::Buffer, Error> {
+    storage_for(engine, label, bytes, wgpu::BufferUsages::empty())
+}
+
+/// A storage buffer that also serves `also`.
+fn storage_for(
+    engine: &Engine,
+    label: &'static str,
+    bytes: &[u8],
+    also: wgpu::BufferUsages,
+) -> Result<wgpu::Buffer, Error> {
     if bytes.len() > BINDING_LIMIT {
         return Err(Error::Limit(format!(
             "{label} need {} bytes, more than one {BINDING_LIMIT}-byte storage binding",
             bytes.len()
         )));
     }
-    Ok(engine.upload(label, bytes, wgpu::BufferUsages::STORAGE))
+    Ok(engine.upload(label, bytes, wgpu::BufferUsages::STORAGE | also))
 }
 
 // --------------------------------------------------------------- materials

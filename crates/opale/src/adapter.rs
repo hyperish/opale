@@ -59,12 +59,30 @@ impl core::fmt::Display for Adapter {
     }
 }
 
+/// How an [`Engine`](crate::Engine) finds where rays hit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Tracing {
+    /// The adapter's hardware ray tracing, where a GPU offers ray queries,
+    /// and [`Tracing::Compute`] elsewhere. An API implemented on the CPU
+    /// (lavapipe, WARP, SwiftShader) takes the compute path even where it
+    /// offers ray queries: they run on the CPU there, and on lavapipe they
+    /// made a frame take longer.
+    #[default]
+    Hardware,
+    /// Compute kernels that walk the engine's own trees within the WebGPU
+    /// default limits, on every adapter. It draws the reference images.
+    Compute,
+}
+
 /// Which adapters an [`Engine`](crate::Engine) may open, in order of preference.
 ///
-/// The default asks for [`Adapter::platform_default`] only.
+/// The default asks for [`Adapter::platform_default`] only, with
+/// [`Tracing::Hardware`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AdapterRequest {
     order: Vec<Adapter>,
+    tracing: Tracing,
+    ray_queries_on_the_cpu: bool,
 }
 
 impl AdapterRequest {
@@ -73,7 +91,35 @@ impl AdapterRequest {
     pub fn new(order: impl IntoIterator<Item = Adapter>) -> Self {
         Self {
             order: order.into_iter().collect(),
+            tracing: Tracing::default(),
+            ray_queries_on_the_cpu: false,
         }
+    }
+
+    /// How the engine finds where rays hit. The engine settles it when it
+    /// opens the device and reports it in [`AdapterInfo::tracing`].
+    #[must_use]
+    pub const fn tracing(mut self, tracing: Tracing) -> Self {
+        self.tracing = tracing;
+        self
+    }
+
+    /// With [`Tracing::Hardware`], takes ray queries on an API implemented
+    /// on the CPU as well. Only for testing the hardware path on machines
+    /// without a GPU.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn ray_queries_on_the_cpu(mut self) -> Self {
+        self.ray_queries_on_the_cpu = true;
+        self
+    }
+
+    pub(crate) const fn wanted_tracing(&self) -> Tracing {
+        self.tracing
+    }
+
+    pub(crate) const fn wants_ray_queries_on_the_cpu(&self) -> bool {
+        self.ray_queries_on_the_cpu
     }
 
     pub(crate) fn order(&self) -> Vec<Adapter> {
@@ -102,4 +148,6 @@ pub struct AdapterInfo {
     pub driver: String,
     /// Whether the API runs on the CPU (SwiftShader, lavapipe, WARP).
     pub software: bool,
+    /// How the engine finds where rays hit on this adapter.
+    pub tracing: Tracing,
 }
