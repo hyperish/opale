@@ -4,11 +4,16 @@
   python3 crates/opale/examples/cornell/compare.py sweep    # 1..1024 spp x 5 seeds, 8 bounces, timed
   python3 crates/opale/examples/cornell/compare.py table    # FLIP against the common reference, time to a target
 
+`opale` renders with opale's default sequence and `opale-random` with independent random numbers
+(`--sequence random`); the converged opale renders use the default.
+
 Needs, besides `cargo build --release -p opale --example cornell`:
 - BLENDER: the Blender executable (tested with 5.3.0, macOS arm64).
 - THREERT: a ThreeRT checkout with `renderer/target/release/threert-render` built and `threert/cornell-lambert.ts`
   from this folder copied to its `scenes/` and bundled (`node tools/build-scenes.ts cornell-lambert`).
 - OPALE_COMPARE: where images and times go (default `.compare` at the repository root).
+- OPALE_COMPARE_REFS: the folder `table` reads the converged renders and `common.pfm` from (default the `refs` folder of
+  OPALE_COMPARE), so that a new sweep can be scored against a stored reference without rendering it again.
 A renderer whose variable is unset is skipped. Run on a quiet machine: renders run one at a time, and the times are
 what each renderer measures of its sampling (opale: first batch to last, scene on the GPU and kernels compiled;
 Cycles: "Render time (without synchronization)"; ThreeRT: `trace_ms`).
@@ -28,6 +33,7 @@ ROOT = os.path.abspath(os.path.join(HERE, "../../../.."))
 TARGET = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
 OPALE = os.path.join(TARGET, "release/examples/cornell")
 OUT = os.path.abspath(os.environ.get("OPALE_COMPARE", os.path.join(ROOT, ".compare")))
+REFS = os.path.abspath(os.environ.get("OPALE_COMPARE_REFS", os.path.join(OUT, "refs")))
 BLENDER = os.environ.get("BLENDER")
 THREERT = os.environ.get("THREERT")
 W, H = 1280, 720
@@ -40,6 +46,7 @@ REF_SPP, REF_SEEDS, REF_BOUNCES, BOUNCES = 4096, [101, 102], 64, 8
 # name: (renderer, options); the converged renders come from the first configuration of each renderer.
 CONFIGS = {
     "opale": ("opale", {}),
+    "opale-random": ("opale", {"sequence": "random"}),
     "cycles-metalrt": ("cycles", {"metalrt": "ON"}),
     "cycles-bvh2": ("cycles", {"metalrt": "OFF"}),
     "threert-hwrt": ("threert", {"hwrt": True}),
@@ -66,9 +73,12 @@ def read_pfm(path):
     return data[:at], pixels
 
 
-def run_opale(out, jobs, bounces):
-    subprocess.run([OPALE, "render", "--out", out, "--width", str(W), "--height", str(H), "--bounces", str(bounces),
-                    "--jobs", ",".join(f"{s}:{d}" for s, d in jobs)], check=True, env=env())
+def run_opale(out, jobs, bounces, sequence):
+    cmd = [OPALE, "render", "--out", out, "--width", str(W), "--height", str(H), "--bounces", str(bounces),
+           "--jobs", ",".join(f"{s}:{d}" for s, d in jobs)]
+    if sequence:
+        cmd += ["--sequence", sequence]
+    subprocess.run(cmd, check=True, env=env())
     for spp, seed in jobs:
         path = os.path.join(out, f"opale-{spp}-{seed}.json")
         times = json.load(open(path))
@@ -134,7 +144,7 @@ def render(config, jobs, bounces, out):
     os.makedirs(out, exist_ok=True)
     kind, opts = CONFIGS[config]
     if kind == "opale":
-        run_opale(out, jobs, bounces)
+        run_opale(out, jobs, bounces, opts.get("sequence"))
     elif kind == "cycles":
         run_cycles(out, jobs, bounces, opts["metalrt"])
     else:
@@ -172,10 +182,10 @@ def sweep():
 
 
 def table(targets):
-    common = os.path.join(OUT, "refs", "common.pfm")
-    print("Converged renders (4096 spp, 64 bounces): FLIP between seeds, and against the common reference")
+    common = os.path.join(REFS, "common.pfm")
+    print(f"Converged renders (4096 spp, 64 bounces) in {REFS}: FLIP between seeds, and against the common reference")
     for config in ["opale", "cycles-metalrt", "threert-hwrt"]:
-        d = os.path.join(OUT, "refs", config)
+        d = os.path.join(REFS, config)
         if os.path.isdir(d):
             prefix = CONFIGS[config][0]
             a, b = (os.path.join(d, f"{prefix}-{REF_SPP}-{s}.pfm") for s in REF_SEEDS)
