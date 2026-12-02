@@ -3,7 +3,7 @@
 use super::{centre_mean, cuboid, grid_means, largest_difference, quad, sphere, together};
 use opale::{
     Camera, Engine, Environment, Error, Extent, Image, Light, OpenPbr, RenderDesc, Sampling,
-    Settings, Transform, Vec3, Version,
+    Sequence, Settings, Transform, Vec3, Version,
 };
 
 const UP: Vec3 = [0.0, 1.0, 0.0];
@@ -723,22 +723,32 @@ pub async fn the_three_sampling_modes_agree_through_glass(engine: &Engine) {
     );
 }
 
-/// The same seed repeats an image exactly, and another seed does not.
+/// The same seed repeats an image exactly, and another seed does not, with
+/// either sequence. The two sequences draw different images.
 pub async fn the_same_seed_repeats_the_image(engine: &Engine) {
     let (version, view) = glossy_scene(engine);
-    let settings = Settings {
-        max_bounces: 3,
-        ..Settings::default()
-    };
-    let first = render(engine, &version, view, 32, 8, settings).await;
-    let again = render(engine, &version, view, 32, 8, settings).await;
-    assert_eq!(largest_difference(&first, &again), 0.0);
-    let other = Settings {
-        seed: 1,
-        ..settings
-    };
-    let different = render(engine, &version, view, 32, 8, other).await;
-    assert!(largest_difference(&first, &different) > 0.01);
+    let mut images = Vec::new();
+    for sequence in [Sequence::Sobol, Sequence::Random] {
+        let settings = Settings {
+            max_bounces: 3,
+            sequence,
+            ..Settings::default()
+        };
+        let first = render(engine, &version, view, 32, 8, settings).await;
+        let again = render(engine, &version, view, 32, 8, settings).await;
+        assert_eq!(largest_difference(&first, &again), 0.0, "{sequence:?}");
+        let other = Settings {
+            seed: 1,
+            ..settings
+        };
+        let different = render(engine, &version, view, 32, 8, other).await;
+        assert!(
+            largest_difference(&first, &different) > 0.01,
+            "{sequence:?}"
+        );
+        images.push(first);
+    }
+    assert!(largest_difference(&images[0], &images[1]) > 0.01);
 }
 
 // ------------------------------------------------------------ concurrency
