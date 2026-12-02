@@ -205,8 +205,6 @@ pub(crate) struct Target {
     paths: wgpu::Buffer,
     queues: wgpu::Buffer,
     pub accum: wgpu::Buffer,
-    /// Whether the accumulation still holds samples to forget.
-    stale: bool,
     /// The workgroup counts `plan` writes for the dispatches of a segment.
     dispatch: wgpu::Buffer,
     /// The scene the bind groups were made for.
@@ -286,9 +284,7 @@ impl Target {
             accum: buffer(
                 "opale accumulation",
                 pixels.max(1) * 16,
-                wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             ),
             dispatch: buffer(
                 "opale dispatch",
@@ -299,14 +295,8 @@ impl Target {
                     wgpu::BufferUsages::STORAGE
                 },
             ),
-            stale: true,
             bound: None,
         })
-    }
-
-    /// Forgets every sample accumulated so far, as part of the next batch.
-    pub fn clear(&mut self) {
-        self.stale = true;
     }
 
     /// Submits one batch. The caller waits for it with `Engine::settle`.
@@ -367,34 +357,24 @@ impl Target {
 
         let workgroups = batch.paths.div_ceil(GROUP);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        if std::mem::take(&mut self.stale) {
-            encoder.clear_buffer(&self.accum, 0, None);
-        }
+        // The whole batch is one pass. Each dispatch in a compute pass is a
+        // usage scope of its own, so `plan` may write the dispatch buffer that
+        // the next dispatches read as their size. A pass and a clear for each
+        // segment cost the CPU 20 to 25 µs a segment to record, while the GPU
+        // waited, and the GPU a switch of encoders (docs/05, "바운스의 고정
+        // 비용").
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
         let select = |pass: &mut wgpu::ComputePass<'_>, kernel: usize, offsets: &[u32]| {
             pass.set_pipeline(&tracer.kernels[kernel].pipeline);
             pass.set_bind_group(0, &groups[kernel], offsets);
         };
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-            select(&mut pass, GENERATE, &[]);
-            pass.dispatch_workgroups(workgroups, 1, 1);
-        }
+        select(&mut pass, GENERATE, &[]);
+        pass.dispatch_workgroups(workgroups, 1, 1);
         for bounce in 0..=self.settings.max_bounces {
-            // The queue this segment fills starts empty.
-            let next = u64::from(1 - bounce % 2);
-            encoder.clear_buffer(&self.queues, next * 4, Some(4));
             let offset = [bounce * SEGMENT_STRIDE as u32];
-            // Only as many workgroups as the paths that reached this segment,
-            // where the device can size a dispatch from a buffer. Elsewhere
-            // every kernel covers the batch and leaves at the end of the queue,
-            // which draws the same image.
-            let indirect = engine.indirect();
-            if indirect {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-                select(&mut pass, PLAN, &offset);
-                pass.dispatch_workgroups(1, 1, 1);
-            }
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            // `plan` empties the queue this segment fills.
+            select(&mut pass, PLAN, &offset);
+            pass.dispatch_workgroups(1, 1, 1);
             let kernels = if bounce < self.settings.max_bounces {
                 &[INTERSECT, SHADE, SHADOW][..]
             } else {
@@ -402,18 +382,20 @@ impl Target {
             };
             for &kernel in kernels {
                 select(&mut pass, kernel, &offset);
-                if indirect {
+                // Only as many workgroups as the paths that reached this
+                // segment, where the device can size a dispatch from a buffer.
+                // Elsewhere every kernel covers the batch and leaves at the
+                // end of the queue, which draws the same image.
+                if engine.indirect() {
                     pass.dispatch_workgroups_indirect(&self.dispatch, 0);
                 } else {
                     pass.dispatch_workgroups(workgroups, 1, 1);
                 }
             }
         }
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-            select(&mut pass, RESOLVE, &[]);
-            pass.dispatch_workgroups(workgroups, 1, 1);
-        }
+        select(&mut pass, RESOLVE, &[]);
+        pass.dispatch_workgroups(workgroups, 1, 1);
+        drop(pass);
         engine.queue().submit([encoder.finish()]);
     }
 
