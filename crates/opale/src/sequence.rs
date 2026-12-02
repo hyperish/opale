@@ -2,7 +2,9 @@
 //! the CPU. The rest is a port of the `sobol_burley` crate: the four numbers
 //! of a group at a sample are the crate's `sample_4d(sample & 0xffff, 0, seed)`
 //! with the seed [`group_seed`] gives. The tests below check the sequence
-//! with the crate itself, which opale depends on in its tests only.
+//! with the crate itself, which opale depends on in its tests only, and
+//! [`Engine::probe_sequence`](crate::Engine::probe_sequence) checks what an
+//! adapter draws with it.
 
 /// `hash` of `sequence.wgsl`.
 const fn hash(value: u32) -> u32 {

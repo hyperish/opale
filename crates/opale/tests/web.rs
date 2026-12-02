@@ -98,6 +98,18 @@ async fn the_webgpu_adapter_runs_the_traversal_kernel_and_matches_the_cpu() {
     }
 }
 
+/// The Sobol sequence is a port of `sobol_burley`, and must draw what the
+/// crate does, bit for bit.
+#[wasm_bindgen_test]
+async fn the_webgpu_adapter_draws_the_sobol_sequence_of_sobol_burley() {
+    let engine = engine().await;
+    let reference = |index, seed| sobol_burley::sample_4d(index, 0, seed);
+    engine
+        .probe_sequence(1 << 18, reference)
+        .await
+        .expect("the sequence must match the crate");
+}
+
 /// The vendor and architecture the browser reports, which wgpu leaves empty.
 async fn browser_gpu() -> String {
     let promise = js_sys::eval(

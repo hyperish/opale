@@ -72,3 +72,21 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         queue[slot] = index;
     }
 }
+
+// The scrambled Sobol sequence of `sequence.wgsl`, which `probe.rs` compiles
+// after this file, at known inputs: each draw is a pixel, a sample, a seed
+// and a group, and gives the four numbers of the group as the kernels draw
+// them.
+@group(0) @binding(6) var<storage, read> draws: array<vec4<u32>>;
+
+@compute @workgroup_size(64)
+fn sequence(@builtin(global_invocation_id) id: vec3<u32>) {
+    let index = id.x;
+    if index >= params.count {
+        return;
+    }
+    let draw = draws[index];
+    let numbers = sobol(seed(draw.x, draw.y >> 16u, draw.z), draw.w, draw.y);
+    let drawn = vec4<f32>(sobol_0(numbers), sobol_1(numbers), sobol_2(numbers), sobol_3(numbers));
+    results[index] = bitcast<vec4<u32>>(drawn);
+}

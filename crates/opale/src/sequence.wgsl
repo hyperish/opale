@@ -1,5 +1,5 @@
 // The numbers samples are drawn from. `tracer.rs` compiles this file after
-// `kernels.wgsl` as one module.
+// `kernels.wgsl` as one module, and `probe.rs` after `probe.wgsl`.
 
 // ---------------------------------------------------------------- random
 
