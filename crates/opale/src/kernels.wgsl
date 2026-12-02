@@ -821,9 +821,24 @@ fn shade(@builtin(global_invocation_id) id: vec3<u32>) {
                 color *= left_after(crossed - 1u, sampled.dist);
             }
             if finite(color) && max(color.r, max(color.g, color.b)) > 0.0 {
-                path.shadow_origin = select(below, above, near);
-                path.shadow_dir = sampled.dir;
-                path.shadow_t = min(sampled.dist * 0.9999, INF);
+                // The ray leaves from just off the surface, so it aims at the
+                // point on the light from there and ends just short of it.
+                // Aimed from `position` instead, a ray lifted towards a light
+                // could reach the light's plane before it ended, where the
+                // lift (which grows with the distance from the origin) is
+                // more than the margin.
+                let origin = select(below, above, near);
+                var aim = sampled.dir;
+                var reach = INF;
+                if sampled.light != 0u {
+                    let to = position + sampled.dir * sampled.dist - origin;
+                    let length_to = length(to);
+                    aim = to / max(length_to, 1.0e-20);
+                    reach = length_to * 0.9999;
+                }
+                path.shadow_origin = origin;
+                path.shadow_dir = aim;
+                path.shadow_t = reach;
                 path.shadow_color = color;
                 path.shadow_light = sampled.light;
             }
