@@ -267,7 +267,10 @@ const CORNER_STRIDE: wgpu::BufferAddress = 16;
 /// build on this machine (Apple M5 Pro) missed every instance but the first
 /// in some renders and not in others, and Metal's API validation, which
 /// slows the GPU down, hid it. The Vulkan and Direct3D 12 backends place the
-/// barrier.
+/// barrier. Upstream this is gfx-rs/wgpu#9215. Its open fix orders builds
+/// within one command buffer only, and a wgpu-only program still missed
+/// every instance there when the TLAS was built in a later submission than
+/// its BLASes (see "업스트림 보고" in docs/05-implementation-plan.md).
 fn settle_builds(engine: &Engine, submission: wgpu::SubmissionIndex) -> Result<(), Error> {
     if engine.adapter().adapter == Adapter::Metal {
         engine.wait_for(submission)?;

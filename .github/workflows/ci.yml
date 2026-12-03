@@ -60,10 +60,11 @@ jobs:
           - runner: ubuntu-24.04
             label: ""
             ray_queries: true
-          # lavapipe on arm64 (Mesa 25.2.8) crashes while it builds an
-          # acceleration structure, also in a program with nothing of opale's
-          # but one triangle. See "하드웨어 레이 트레이싱" in
-          # docs/05-implementation-plan.md.
+          # lavapipe on arm64 (Mesa 25.2.8, LLVM 20.1.2) crashes while it
+          # builds an acceleration structure, also in a program with nothing of
+          # opale's but one triangle. Mesa 26.3.1 (LLVM 23.1.5) does not, so
+          # this can turn on once the runner's Mesa is that new. See "업스트림
+          # 보고" in docs/05-implementation-plan.md.
           - runner: ubuntu-24.04-arm
             label: " arm64"
             ray_queries: false
